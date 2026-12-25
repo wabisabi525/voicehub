@@ -243,7 +243,7 @@ async function open(index = null, page = 'lines', show = true) {
 }
 open.turn = 0;
 function render() {
-  $('header small').textContent = state.mock ? '模拟 · 固定样音' : state.direct ? '浏览器直连' : '云端';
+  $('header small').textContent = state.mock ? '模拟 · 固定样音' : state.direct ? '浏览器直连' : state.embedded ? '酒馆服务端' : '独立服务';
   for (const el of dialog.querySelectorAll('nav button'))
     el.classList.toggle('active', el.dataset.act === `tab:${tab}`);
   const section = $('section');
@@ -303,9 +303,10 @@ function render() {
       }
       ${state.direct && provider === 'index' ? `<div id="vh-original-url" ${p.mode === 'original' ? '' : 'hidden'}><label>IndexTTS 合成 URL<input id="vh-index-url" type="url" autocomplete="off" maxlength="800" placeholder="https://tts.example.test/v1/audio/speech" value="${esc(p.mode === 'original' ? p.url : '')}"></label></div>` : ''}
       ${providerModelFields(p)}
-      <label>${state.direct ? 'API Key（仅本页）' : 'API Key'}<input type="password" autocomplete="new-password" id="vh-key" ${state.mock ? 'disabled' : ''} placeholder="${state.mock ? '模拟环境 · 无需密钥' : (state.direct ? p.keyPresent : p.configured) ? '已配置 · 留空不变' : '未配置'}"></label>
+      <label>${state.direct ? 'API Key（仅本页）' : 'API Key'}<input type="password" autocomplete="new-password" id="vh-key" ${state.mock ? 'disabled' : ''} placeholder="${state.mock ? '模拟环境 · 无需密钥' : (p.keyPresent ?? p.configured) ? '已配置 · 留空不变' : '未配置'}"></label>
       <div class="vh-row">${button('connect', 'floppy-disk', '保存连接', '保存连接')}${state.mock ? '' : button('clear-key', 'key', '清除密钥')}</div></fieldset>
-      ${state.direct && provider === 'breeze' && p.mode === 'cloud' ? '<p>官方接口目前不允许浏览器跨域请求。可选择支持 CORS 的第三方服务。</p>' : ''}
+      ${state.direct && provider === 'breeze' && p.mode === 'cloud' ? '<p>Breeze 官方接口需要 VoiceHub 酒馆服务端插件，或改用支持 CORS 的第三方接口。</p>' : ''}
+      ${state.embedded && provider === 'index' && p.mode === 'original' && !p.configured ? '<p>未配置原版 IndexTTS 合成 URL。</p>' : ''}
       <div class="vh-row">${button('list:' + provider, 'list', '获取音色', '获取音色')}<small>${voices[provider]?.length ?? 0} 个音色</small></div>
       ${p.migrationRequired ? '<p>旧接入方式已移除，请重新保存连接并绑定音色。</p>' : ''}
       ${(voices[provider] || []).map((v) => `<div class="vh-line"><div><b>${esc(v.name)}</b><p>${esc(v.id)}</p></div></div>`).join('')}`;
@@ -590,6 +591,9 @@ async function action(code) {
     if (act === 'clear-key' && !confirm('清除当前供应商密钥？')) return;
     const p = state.profiles[provider],
       mode = $('#vh-mode').value;
+    const key = $('#vh-key').value;
+    if (state.embedded && key.trim() && !globalThis.isSecureContext)
+      throw Error('请通过 HTTPS 酒馆页面保存 API Key');
     const url = mode === 'third' ? $('#vh-url').value.trim() :
       state.direct && mode === 'original' ? $('#vh-index-url').value.trim() : undefined;
     const protocol = mode === 'third' ? $('#vh-protocol').value : undefined;
@@ -604,7 +608,7 @@ async function action(code) {
       mode,
       url,
       protocol,
-      key: $('#vh-key').value,
+      key,
       model: provider === 'minimax' && mode === 'third' ? $('#vh-custom-model').value : $('#vh-model').value,
       clear: act === 'clear-key',
     });

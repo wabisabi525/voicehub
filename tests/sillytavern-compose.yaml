@@ -1,0 +1,19 @@
+name: voicehub-embedded-test
+services:
+  sillytavern:
+    image: ghcr.io/sillytavern/sillytavern:1.18.0
+    environment:
+      SILLYTAVERN_LISTEN: "false"
+      SILLYTAVERN_ENABLEUSERACCOUNTS: "true"
+      SILLYTAVERN_ENABLESERVERPLUGINS: "true"
+      SILLYTAVERN_ENABLESERVERPLUGINSAUTOUPDATE: "false"
+      SILLYTAVERN_EXTENSIONS_MODELS_AUTODOWNLOAD: "false"
+    volumes:
+      - ./../service:/home/node/app/plugins/voice-hub:ro
+      - .:/voicehub-tests:ro
+      - test-data:/home/node/app/data
+      - test-config:/home/node/app/config
+      - ./sillytavern-voicehub.json:/home/node/app/data/_voicehub/config.json:ro
+volumes:
+  test-data:
+  test-config:

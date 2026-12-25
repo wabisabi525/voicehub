@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
-import { thirdEndpoint } from './endpoints.mjs';
+import { originalEndpoint, thirdEndpoint } from './endpoints.mjs';
 
 const mini = (region) => (region === 'cn' ? 'https://api.minimax.cn' : 'https://api.minimax.io');
 const breeze = 'https://api.breeze.blue/v1';
@@ -101,9 +101,8 @@ export function providers({ mock, endpoint, allowedOrigins = [], request = fetch
     return data;
   }
   function indexURL() {
-    if (!endpoint || !/^https?:\/\/.+\/v1\/audio\/speech$/.test(endpoint))
-      failure('未设置服务端 INDEX_ENDPOINT');
-    return endpoint;
+    if (!endpoint) failure('未设置服务端 IndexTTS URL');
+    return originalEndpoint(endpoint);
   }
   async function list(id, p) {
     if (mock)
@@ -122,13 +121,14 @@ export function providers({ mock, endpoint, allowedOrigins = [], request = fetch
       const d = await call(indexURL().replace('/v1/audio/speech', '/api/v1/voices'), p.key);
       rows = d.data || d;
     }
+    if (!Array.isArray(rows)) failure('服务商未返回音色列表，请手动填写音色 ID');
     return rows
       .map((v) =>
         typeof v === 'string'
           ? { id: v, name: v }
-          : { id: v.voice_id || v.id, name: v.voice_name || v.name || v.voice_id || v.id },
+          : { id: v?.voice_id || v?.id, name: v?.voice_name || v?.name || v?.voice_id || v?.id },
       )
-      .filter((v) => v.id);
+      .filter((v) => typeof v.id === 'string' && v.id);
   }
   async function synth(line, p, { signal }) {
     if (line.provider === 'index' && !['original', 'third'].includes(p.mode))

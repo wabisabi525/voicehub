@@ -1,9 +1,8 @@
 import { createServer } from 'node:http';
-import { randomUUID, randomBytes, createHash, createCipheriv, createDecipheriv } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { writeFileSync, readFileSync, existsSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
-import { providers } from './providers.mjs';
-import { modes, protocols, thirdEndpoint, currentProfiles, miniMaxModels } from './endpoints.mjs';
+import { createVoiceHub } from './runtime.mjs';
+import { routes } from './endpoints.mjs';
 
 process.umask(0o077);
 const mock = process.env.VOICEHUB_MODE === 'mock';
@@ -12,375 +11,49 @@ const tokenPath = '/run/voicehub/token';
 if (!existsSync(tokenPath)) writeFileSync(tokenPath, randomBytes(32).toString('hex'), { flag: 'wx' });
 const token = readFileSync(tokenPath, 'utf8').trim();
 if (token.length !== 64) throw Error('Invalid service secret');
-const keyPath = '/store/key';
-if (!existsSync(keyPath)) writeFileSync(keyPath, randomBytes(32), { flag: 'wx' });
-const master = readFileSync(keyPath);
-function seal(value) {
-  const iv = randomBytes(12),
-    cipher = createCipheriv('aes-256-gcm', master, iv);
-  return Buffer.concat([iv, cipher.update(JSON.stringify(value)), cipher.final(), cipher.getAuthTag()]);
-}
-function unseal(b) {
-  const c = createDecipheriv('aes-256-gcm', master, b.slice(0, 12));
-  c.setAuthTag(b.slice(-16));
-  return JSON.parse(Buffer.concat([c.update(b.slice(12, -16)), c.final()]).toString());
-}
-const allowedOrigins = (process.env.THIRD_PARTY_ORIGINS || '')
-  .split(',')
-  .map((s) => s.trim())
-  .filter(Boolean);
-const provider = providers({ mock, endpoint: process.env.INDEX_ENDPOINT, allowedOrigins });
-const db = new DatabaseSync('/store/' + (mock ? 'mock' : 'live') + '.sqlite');
-db.exec(`PRAGMA journal_mode=WAL;
-CREATE TABLE IF NOT EXISTS records (account TEXT, name TEXT, value BLOB, PRIMARY KEY(account,name));
-CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, account TEXT, request TEXT, updated INTEGER, value BLOB, UNIQUE(account,request));
-CREATE TABLE IF NOT EXISTS cache (account TEXT, hash TEXT, touched INTEGER, mime TEXT, data BLOB, PRIMARY KEY(account,hash));`);
-const hash = (v) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
-const read = (a, n, f) => {
-  const r = db.prepare('SELECT value FROM records WHERE account=? AND name=?').get(a, n);
-  return r ? unseal(r.value) : f;
-};
-const write = (a, n, v) => db.prepare('INSERT OR REPLACE INTO records VALUES(?,?,?)').run(a, n, seal(v));
-const defaults = {
-  minimax: { mode: 'cn', model: 'speech-2.8-turbo' },
-  breeze: { mode: 'cloud', model: 'breeze-tts-2' },
-  index: { mode: 'original', model: 'index-tts2' },
-};
-const configs = () => currentProfiles(read('', 'profiles', null), defaults);
-const publicConfigs = (admin) =>
-  Object.fromEntries(
-    Object.entries(configs()).map(([id, { key, url, ...p }]) => [
-      id,
-      {
-        ...p,
-        ...(id === 'minimax' ? { modelOptions: miniMaxModels } : {}),
-        ...(admin && url ? { url } : {}),
-        configured:
-          !p.migrationRequired &&
-          (mock || (p.mode === 'third' ? !!url : p.mode === 'original' ? !!process.env.INDEX_ENDPOINT : !!key)),
-      },
-    ]),
-  );
-const save = (j) =>
-  db
-    .prepare('INSERT OR REPLACE INTO jobs VALUES(?,?,?,?,?)')
-    .run(j.id, j.account, j.request, Date.now(), seal(j));
-const load = (a, id) => {
-  const r = db.prepare('SELECT value FROM jobs WHERE account=? AND id=?').get(a, id);
-  return r && unseal(r.value);
-};
-const getAudio = (a, h) => db.prepare('SELECT mime,data FROM cache WHERE account=? AND hash=?').get(a, h);
-const unsafe = (message) => {
-  throw Object.assign(Error(message), { safe: true });
-};
-const str = (s, max = 128) =>
-  typeof s === 'string' && s.trim() && s.length <= max ? s.trim() : unsafe('字段为空或过长');
-const limit = (Number(process.env.CACHE_MB) || 512) * 1024 ** 2;
-function prune() {
-  db.prepare('DELETE FROM cache WHERE touched<?').run(Date.now() - 30 * 86400000);
-  db.prepare('DELETE FROM jobs WHERE updated<?').run(Date.now() - 86400000);
-  let total = 0;
-  for (const row of db
-    .prepare('SELECT rowid,length(data) AS size FROM cache ORDER BY touched DESC,rowid DESC')
-    .all()) {
-    if ((total += row.size) > limit) db.prepare('DELETE FROM cache WHERE rowid=?').run(row.rowid);
-  }
-}
-prune();
-setInterval(prune, 3600000).unref();
-const inProgress = new Map(),
-  waiting = [],
-  locks = new Set();
-function enqueue(j) {
-  inProgress.set(j.id, j);
-  for (const l of j.lines) if (l.status === 'queued') waiting.push({ j, l });
-  pump();
-}
-function pump() {
-  while (locks.size < 3) {
-    const i = waiting.findIndex(({ l }) => !locks.has(l.hash));
-    if (i < 0) return;
-    const [{ j, l }] = waiting.splice(i, 1);
-    locks.add(l.hash);
-    run(j, l).finally(() => {
-      locks.delete(l.hash);
-      if (!j.lines.some((x) => ['queued', 'running'].includes(x.status))) inProgress.delete(j.id);
-      pump();
-    });
-  }
-}
-const controls = new Map();
-async function run(j, l) {
-  if (j.cancelled || l.status !== 'queued') return;
-  const a = j.account;
-  const controller = new AbortController();
-  controls.set(l.id, controller);
-  try {
-    if (getAudio(a, l.hash)) {
-      db.prepare('UPDATE cache SET touched=? WHERE account=? AND hash=?').run(Date.now(), a, l.hash);
-      l.cached = true;
-      l.status = 'ready';
-      return;
-    }
-    const p = configs()[l.provider];
-    if (l.version !== (p.version || 0)) throw Error('配置已变化，请重新提交');
-    l.status = 'running';
-    save(j);
-    const result = await provider.synth(l, p, { signal: controller.signal });
-    if (!j.cancelled) {
-      db.prepare('INSERT OR REPLACE INTO cache VALUES(?,?,?,?,?)').run(
-        a,
-        l.hash,
-        Date.now(),
-        result.type,
-        result.bytes,
-      );
-      l.status = 'ready';
-      prune();
-    }
-  } catch (e) {
-    const certain = /^(服务商|返回的音频|配置已|未设置|请先|音色 ID|合成未|非预期)/.test(e.message);
-    l.status = j.cancelled ? 'cancelled' : certain ? 'failed' : 'unknown';
-    l.error = certain ? e.message : '结果未知，可能已计费';
-    for (const item of waiting)
-      if (!j.cancelled && item.l.hash === l.hash) {
-        item.l.status = l.status;
-        item.l.error = l.error;
-        save(item.j);
-      }
-  } finally {
-    controls.delete(l.id);
-    save(j);
-  }
-}
-for (const r of db.prepare('SELECT value FROM jobs').all()) {
-  const j = unseal(r.value);
-  for (const l of j.lines)
-    if (['running', 'queued'].includes(l.status)) {
-      l.status = 'unknown';
-      l.error = '服务已重启，未自动重发';
-    }
-  db.prepare('UPDATE jobs SET value=? WHERE id=?').run(seal(j), j.id);
-}
-function view(j) {
-  return {
-    id: j.id,
-    revision: j.revision,
-    card: j.card,
-    lines: j.lines.map((l) => ({
-      index: l.index,
-      status:
-        l.status === 'ready' &&
-        !db.prepare('SELECT 1 FROM cache WHERE account=? AND hash=?').get(j.account, l.hash)
-          ? 'idle'
-          : l.status,
-      provider: l.provider,
-      cached: l.cached,
-      error: l.error,
-    })),
-  };
-}
-function line(a, v, i, profiles) {
-  const id = str(v.provider);
-  if (!Object.hasOwn(profiles, id)) unsafe('未知服务商');
-  const p = profiles[id],
-    voice = str(v.voice, 200);
-  if (p.migrationRequired) unsafe('旧接入方式已移除，请管理员重新保存 IndexTTS 连接，并重新绑定音色');
-  if (!mock && !p.key && !['original', 'third'].includes(p.mode)) unsafe('请先配置密钥');
-  if (!mock && p.mode === 'original' && !process.env.INDEX_ENDPOINT) unsafe('请设置 VH_INDEX_ENDPOINT');
-  if (!mock && p.mode === 'third') {
-    try {
-      thirdEndpoint(p.url, id, p.protocol, allowedOrigins);
-    } catch (e) {
-      unsafe(e.message);
-    }
-  }
-  const emotion = v.emotion;
-  if (
-    emotion != null &&
-    (!Array.isArray(emotion) ||
-      emotion.length !== 8 ||
-      !emotion.every((n) => Number.isFinite(n) && n >= 0 && n <= 1.4))
-  )
-    unsafe('情绪格式有误');
-  const model = v.model && p.mode !== 'third' ? str(v.model) : p.model;
-  if (
-    model !== p.model &&
-    !(id === 'minimax' && miniMaxModels.includes(model)) &&
-    !(id === 'breeze' && /^breeze-tts-2(-multilingual)?$/.test(model))
-  )
-    unsafe('模型不匹配');
-  const bounded = (n, min, max, fallback) =>
-    Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
-  const spec = {
-    provider: id,
-    mode: p.mode,
-    version: p.version || 0,
-    model,
-    voice,
-    text: str(v.text, 1000),
-    speaker: str(v.speaker),
-    expression: String(v.expression || '').slice(0, 60),
-    speed: Math.max(0.7, Math.min(1.2, Number(v.speed) || 1)),
-    lang: str(v.lang || 'ZH', 2),
-    emotion: emotion || null,
-    ...(id === 'index' && p.protocol !== 'openai' && {
-      indexOptions: {
-        durationFactor: bounded(v.indexOptions?.durationFactor, 0.5, 2, 1),
-        emoAlpha: bounded(v.indexOptions?.emoAlpha, 0, 1, 0.6),
-        useRandom: v.indexOptions?.useRandom === true,
-      },
-    }),
-  };
-  return {
-    ...spec,
-    id: randomUUID(),
-    hash: hash([a, spec]),
-    index: i,
-    status: 'queued',
-  };
-}
-const errorText = (e) =>
-  e.safe || /^服务商 (HTTP|业务)/.test(e.message) ? e.message : '操作失败，请检查配置或连接';
-createServer(async (req, res) => {
-  const send = (value, code = 200) => {
-    res.writeHead(code, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(value));
+const hub = createVoiceHub({
+  directory: '/store',
+  mock,
+  endpoint: process.env.INDEX_ENDPOINT,
+  allowedOrigins: (process.env.THIRD_PARTY_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
+  cacheMB: Number(process.env.CACHE_MB) || 512,
+});
+
+const server = createServer(async (req, res) => {
+  const send = (status, value, type = 'application/json') => {
+    res.writeHead(status, { 'content-type': type });
+    res.end(type === 'application/json' ? JSON.stringify(value) : value);
   };
   const url = req.url;
-  if (url === '/health') return send({ ok: true });
-  const a = req.headers['x-account'],
-    admin = req.headers['x-manager'] === '1';
-  if (!a || req.headers.authorization !== `Bearer ${token}`) return send({}, 403);
+  if (url === '/health') return send(200, { ok: true });
+  const account = req.headers['x-account'];
+  if (!account || req.headers.authorization !== `Bearer ${token}`) return send(403, {});
+  if (!routes[req.method]?.test(url)) return send(404, {});
   try {
-    const chunks = [];
     let size = 0;
+    const chunks = [];
     for await (const part of req) {
-      if ((size += part.length) > 6500000) unsafe('上传内容过大');
+      if ((size += part.length) > 6500000) break;
       chunks.push(part);
     }
-    const b = size ? JSON.parse(Buffer.concat(chunks)) : {};
-    const post = req.method === 'POST';
-    if (url === '/state' && !post) {
-      const recent = db
-        .prepare('SELECT value FROM jobs WHERE account=? ORDER BY updated DESC LIMIT 12')
-        .all(a)
-        .map((r) => view(unseal(r.value)));
-      return send({
-        admin,
-        mock,
-        profiles: publicConfigs(admin),
-        settings: read(a, 'settings', {}),
-        recent,
-        cache: db
-          .prepare('SELECT count(*) AS count,sum(length(data)) AS bytes FROM cache WHERE account=?')
-          .get(a),
-      });
-    }
-    if (url === '/settings' && post) {
-      if (size > 300000 || !b || Array.isArray(b) || typeof b !== 'object') unsafe('设置无效或过大');
-      write(a, 'settings', b);
-      return send({ ok: true });
-    }
-    if (url === '/providers' && post && admin) {
-      if (mock && b.key) unsafe('模拟环境不保存密钥');
-      const ps = configs(),
-        id = str(b.id);
-      if (!Object.hasOwn(modes, id) || !modes[id].includes(b.mode)) unsafe('不支持该模式');
-      const prev = ps[id];
-      let target = {};
-      if (b.mode === 'third') {
-        if (!protocols.includes(b.protocol)) unsafe('不支持该协议');
-        try {
-          target = {
-            protocol: b.protocol,
-            url: thirdEndpoint(b.url, id, b.protocol, mock ? null : allowedOrigins),
-          };
-        } catch (e) {
-          unsafe(e.message);
-        }
-      }
-      const unchanged = prev.mode === b.mode && prev.url === target.url && prev.protocol === target.protocol;
-      const model = str(b.model);
-      if (
-        id === 'minimax' && b.mode !== 'third' && !miniMaxModels.includes(model) &&
-        !(unchanged && prev.model === model)
-      )
-        unsafe('该模型不在 MiniMax 官方同步语音 API 的可选列表中');
-      const key = b.clear ? '' : b.key ? str(b.key, 512) : unchanged ? prev.key : '';
-      ps[id] = {
-        ...target,
-        mode: b.mode,
-        key,
-        version: (prev.version || 0) + 1,
-        model,
-      };
-      write('', 'profiles', ps);
-      return send(publicConfigs(true));
-    }
-    if (url.startsWith('/voices/') && !post) {
-      const id = url.split('/')[2],
-        p = configs()[id];
-      if (!Object.hasOwn(defaults, id)) unsafe('未知服务商');
-      if (!mock && p.mode === 'third') unsafe('第三方接口请手动填写音色 ID');
-      if (p.migrationRequired) unsafe('请管理员重新保存 IndexTTS 连接');
-      if (!mock && p.mode !== 'original' && !p.key) unsafe('请先设置 API Key');
-      return send(await provider.list(id, p));
-    }
-    if (url === '/cache/clear' && post) {
-      db.prepare('DELETE FROM cache WHERE account=?').run(a);
-      return send({ ok: true });
-    }
-    if (url === '/jobs' && post) {
-      const request = str(b.requestId);
-      const old = db.prepare('SELECT value FROM jobs WHERE account=? AND request=?').get(a, request);
-      if (old) return send(view(unseal(old.value)));
-      if (!Array.isArray(b.segments) || !b.segments.length || b.segments.length > 120 || size > 110000)
-        unsafe('每次合成 1 至 120 句');
-      if (inProgress.size >= 10 || [...inProgress.values()].filter((j) => j.account === a).length >= 3)
-        unsafe('排队任务过多，请稍后重试');
-      const ps = configs();
-      const j = {
-        account: a,
-        id: randomUUID(),
-        card: str(b.card, 256),
-        revision: str(b.revision),
-        request,
-        lines: b.segments.map((v, i) => (v === null ? { status: 'idle', index: i } : line(a, v, i, ps))),
-      };
-      if (!j.lines.some((l) => l.status === 'queued')) unsafe('没有台词');
-      save(j);
-      enqueue(j);
-      return send(view(j), 202);
-    }
-    const [, path, id, action, index] = url.split('/');
-    const j = path === 'jobs' && load(a, id);
-    if (!j) return send({ error: '任务不存在或已过期' }, 404);
-    if (post && action === 'cancel') {
-      const active = inProgress.get(id) || j;
-      active.cancelled = true;
-      for (const l of active.lines)
-        if (['queued', 'running'].includes(l.status)) {
-          l.status = 'cancelled';
-          controls.get(l.id)?.abort();
-        }
-      save(active);
-      return send(view(active));
-    }
-    if (!post && action === 'audio') {
-      const l = j.lines[index],
-        cached = l?.status === 'ready' && getAudio(a, l.hash);
-      if (!cached) return send({ error: '音频不在缓存中' }, 404);
-      res.writeHead(200, { 'content-type': cached.mime });
-      return res.end(cached.data);
-    }
-    if (!post && !action) return send(view(j));
-    send({}, 404);
-  } catch (e) {
-    send({ error: errorText(e) }, 400);
+    if (size > 6500000) return send(413, { error: '上传内容过大' });
+    const result = await hub.dispatch({
+      url,
+      method: req.method,
+      body: size ? JSON.parse(Buffer.concat(chunks)) : {},
+      account,
+      admin: req.headers['x-manager'] === '1',
+    });
+    return send(result.status, result.bytes || result.value, result.type);
+  } catch {
+    return send(400, { error: '请求格式不正确' });
   }
 }).listen(9081);
-process.once('SIGTERM', () => {
-  db.close();
+process.once('SIGTERM', async () => {
+  server.close();
+  await hub.close();
   process.exit(0);
 });

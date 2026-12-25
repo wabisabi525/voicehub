@@ -1,10 +1,10 @@
-# VoiceHub 0.4
+# VoiceHub 0.5
 
 ## Git URL 安装
 
 在 SillyTavern 的扩展管理中选择“安装扩展”，输入 `https://github.com/wabisabi525/voicehub.git`。已安装时选择更新再刷新，不用重复安装。不要同时手动挂载一份前端，否则会加载两次。无需卸载原版 IndexTTS 播放器。
 
-从 0.4 起，没有 VoiceHub 桥接接口时，扩展会自动进入「浏览器直连」，不用安装 VoiceHub 后端、不用改 Compose。已有桥接的实例继续使用原来的配置和缓存。
+0.5 新增酒馆内置服务端插件。需要用 Breeze 官方、希望跨设备共享配置，或供应商不支持 CORS 时，使用下方的服务端安装方式，不必运行额外的 VoiceHub 容器。没有服务端接口时，前端仍自动进入「浏览器直连」。已有独立桥接的实例可以继续使用，不要同时装两个 `voice-hub` 服务端插件。
 
 | 接入方式 | 浏览器直连配置 |
 | --- | --- |
@@ -12,9 +12,34 @@
 | IndexTTS 原版 | 输入已运行的 IndexTTS 完整合成 URL（以 `/v1/audio/speech` 结尾），选择服务端音色或手填文件名。此扩展不会运行模型。 |
 | Breeze / 三家第三方服务 | 填写支持浏览器 CORS 的服务商 URL、协议、模型 ID，按需输入密钥，角色页手填音色 ID。 |
 
-Breeze 官方接口当前不允许浏览器跨域请求；须选支持 CORS 的第三方兼容接口，或继续使用可选的服务端模式。第三方和自建服务需允许酒馆页面的 Origin、相应方法和鉴权头。公网、手机或 HTTPS 酒馆请使用手机可访问的 HTTPS 服务地址；`127.0.0.1` 指正在打开网页的那台设备，不是 NAS。
+Breeze 官方接口当前不允许浏览器跨域请求；需安装下方服务端插件，或选支持 CORS 的第三方兼容接口。浏览器直连时，第三方和自建服务需允许酒馆页面的 Origin、相应方法和鉴权头。公网、手机或 HTTPS 酒馆请使用手机可访问的 HTTPS 服务地址；`127.0.0.1` 指正在打开网页的那台设备，不是 NAS。
 
 直连向选定的服务商发送待朗读文本。地址、模型和角色映射可保存到酒馆账号；API Key 只在当前页面内存中，刷新后需重新输入，不会上传到酒馆或保存入浏览器存储。音频和任务也只保留在当前页面，不跨设备、不保证切后台继续。请通过 HTTPS 或本机回环使用 API Key。
+
+## NAS：酒馆服务端插件
+
+以下以 SillyTavern 1.18.0 为基准。服务端插件使用同源 `/api/plugins/voice-hub`，复用酒馆登录与 CSRF，不监听新端口、不安装 npm 依赖，也不启动额外容器。**Git URL 只安装网页扩展**；服务端文件需由 NAS 管理员安装一次。网页扩展的 Git 更新不会自动执行服务端代码。
+
+1. 先备份酒馆配置和数据。确认 NAS 原 Compose 已持久挂载 `config`、`data` 和 `plugins`；都有挂载时不用编辑 Compose。安装前审核 `plugins` 内的其他代码，因为酒馆的服务端开关会一起启用这些插件。旧独立桥接使用同一插件 ID，迁移前须先停用旧桥接。
+2. 下载 GitHub Releases 的 `VoiceHub-0.5.0-server-plugin.zip`，解压到宿主现有 `plugins` 挂载源。也可用同版本仓库，把 `service/index.mjs`、`service/runtime.mjs`、`service/providers.mjs`、`service/endpoints.mjs` 复制到 `plugins/voice-hub`。目录最终是 `plugins/voice-hub/index.mjs`。不要把整个仓库、前端 `index.js` 或旧 `bridge/index.mjs` 放进此目录。
+3. Breeze 和 MiniMax 官方 API 无需登记 URL。若使用原版 IndexTTS 或第三方服务，按下面的例子设置酒馆 `data` 挂载源下的 `_voicehub/config.json`；不存在该文件时仅启用官方云端目标。先确认酒馆容器的进程可读写 `_voicehub`，不要把这个目录暴露为网页资源：
+
+```json
+{
+  "thirdPartyOrigins": ["https://speech.example.org", "https://tts.example.org:8443"],
+  "indexEndpoint": "http://192.168.1.20:7880/v1/audio/speech",
+  "cacheMB": 512
+}
+```
+
+删除不用的示例项。`thirdPartyOrigins` 只登记信任的 HTTPS 来源（含非默认端口，不含路径）；之后才在 VoiceHub 面板保存完整第三方合成 URL。`indexEndpoint` 是信任的完整原版合成路径，可为容器能访问的 NAS 内网 HTTP 地址。容器里的 `127.0.0.1` 是容器自身，不是 NAS 宿主。更换原版地址会清除该连接的旧密钥。修改此文件后需重启酒馆。
+
+4. 保留酒馆账号登录（`enableUserAccounts: true`）和现有认证设置，在酒馆 `config.yaml` 启用 `enableServerPlugins: true`。建议关闭 `enableServerPluginsAutoUpdate`，审查版本后手动更新。使用原 Compose 项目重启 `sillytavern`，不用切换镜像、服务名或文件组合。更新或安装 Git 网页扩展，再刷新，面板顶部显示「酒馆服务端」即已接上。若仍显示「浏览器直连」，检查 NAS 容器日志中的插件加载信息、文件路径和配置。
+5. 登录后由管理员在「服务商」设置 API Key。Breeze 选「官方云端」，MiniMax 选国内或国际站。原版 IndexTTS 既有音色可获取或手填；第三方按下方协议表填写，音色 ID 手填。绑定角色后用短句试听。服务端模式的连接设置由全站管理员管理、可信账号共享额度；角色配置和音频按账号隔离。通过 HTTPS 保存密钥，密钥不会随状态接口回传。此插件**不包含任何 IndexTTS 模型或推理服务**，仍需一个可用的自建或托管端点。
+
+SQLite、缓存与加密密钥保存在 `data/_voicehub`；备份需纳入此目录并限制访问。浏览器直连、旧独立服务和内置插件各用不同的存储，不会自动迁移配置、密钥或缓存；初次切换需重新配置。原版 IndexTTS 播放器不受影响。
+
+以后仍使用原 Compose 流程拉取、重建酒馆，保留原挂载即可保留插件、配置与缓存。固定镜像标签仍需升级时主动修改；建议在独立实例验证目标酒馆版本。更新 VoiceHub 服务端时只替换上述四个文件再重启，不要覆盖 `data/_voicehub`。回退时移走 `plugins/voice-hub` 并还原原有插件开关，再重启；不删数据或登录配置。
 
 ## 本机试用
 
@@ -34,7 +59,7 @@ MiniMax [国内站](https://platform.minimax.cn/docs/api-reference/speech-t2a-ht
 
 ## 第三方语音 URL
 
-浏览器直连无需设置 `VH_THIRD_PARTY_ORIGINS`，但目标必须支持 CORS。可选的服务端模式先在 `VH_THIRD_PARTY_ORIGINS` 中登记可信 HTTPS 来源，如 `https://tts.example.org,https://speech.example.org:8443`，然后重建语音服务。仅登记供应商的稳定域名，不允许用户自行管理此列表。服务拒绝未登记的来源、含凭据或查询串的 URL 及重定向。模拟环境接受有效 HTTPS URL，但不会外连或保存密钥。
+浏览器直连不需要服务端登记，但目标必须支持 CORS。内置插件使用 `_voicehub/config.json` 的 `thirdPartyOrigins`；旧独立容器使用 `VH_THIRD_PARTY_ORIGINS`。仅登记供应商的稳定域名，不允许网页用户自行管理此列表。服务拒绝未登记的来源、含凭据或查询串的 URL 及重定向。模拟环境接受有效 HTTPS URL，但不会外连或保存密钥。
 
 | 协议 | URL 及格式 |
 | --- | --- |
@@ -47,6 +72,17 @@ MiniMax [国内站](https://platform.minimax.cn/docs/api-reference/speech-t2a-ht
 
 ## 测试
 
+以下测试不调用付费服务。先运行协议测试，再用仅启动酒馆的隔离 Compose 测试真实插件加载、登录、CSRF、账号隔离以及容器重建后缓存仍可读取：
+
+```powershell
+node --test tests/embedded.test.mjs
+docker compose -f tests/sillytavern-compose.yaml up -d
+docker compose -f tests/sillytavern-compose.yaml exec -T sillytavern node /voicehub-tests/sillytavern.mjs
+docker compose -f tests/sillytavern-compose.yaml up -d --force-recreate
+docker compose -f tests/sillytavern-compose.yaml exec -T sillytavern node /voicehub-tests/sillytavern.mjs verify
+docker compose -f tests/sillytavern-compose.yaml stop
+```
+
 开发测试使用 Node 22.23+、Chrome 与 Docker Compose。运行 `npm ci --ignore-scripts` 后：
 
 ```powershell
@@ -57,7 +93,7 @@ npm run browser
 
 后两项依次运行，目标仅限 18081 的初始模拟实验室。lab.js 创建一个随机命名的临时测试用户，结束时仅注销该测试用户；browser.js 使用独立浏览器上下文和内存消息并保存测试设置。若手动改过模拟默认方案，请在独立测试卷上复测。截图在 artifacts/。停止实验室：`docker compose stop`。同版重建：`docker compose up -d --force-recreate --wait`，不加清卷参数。
 
-## 可选：NAS 服务端部署
+## 兼容：旧独立容器部署
 
 运行单元：Git URL 安装的酒馆前端、`bridge/` 同源服务端插件、`service/` 独立 Node 服务。部署时不需要 npm 开发依赖。前端使用宿主的 Font Awesome 和 SillyTavern 上下文。协议参考 [IndexTTS Player](https://github.com/bronie-honkai/st-indextts-player) 2.1.5；保留原版，无需覆盖或卸载。
 

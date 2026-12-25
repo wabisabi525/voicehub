@@ -4,6 +4,10 @@ export const modes = {
   index: ['original', 'third'],
 };
 export const protocols = ['native', 'openai'];
+export const routes = Object.freeze({
+  GET: /^\/(state|voices\/(index|breeze|minimax)|jobs\/[a-f0-9-]+(\/audio\/\d+)?)$/,
+  POST: /^\/(providers|settings|jobs|jobs\/[a-f0-9-]+\/cancel|cache\/clear)$/,
+});
 export const miniMaxModels = Object.freeze([
   'speech-2.8-hd',
   'speech-2.8-turbo',
@@ -22,6 +26,14 @@ export function currentProfiles(saved, defaults) {
     ...saved,
     index: { ...defaults.index, version: (saved.index?.version || 0) + 1, migrationRequired: true },
   };
+}
+
+export function originalEndpoint(value) {
+  const url = typeof value === 'string' && value.length <= 800 && URL.parse(value);
+  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
+      url.search || url.hash || !url.pathname.endsWith('/v1/audio/speech'))
+    throw Error('VoiceHub indexEndpoint must be a complete /v1/audio/speech URL');
+  return url.href;
 }
 
 export function thirdEndpoint(value, id, protocol, allowed = []) {
