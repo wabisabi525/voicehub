@@ -6,7 +6,7 @@
 
 从 0.6.1 起，HTTP 酒馆页面也可直接填写并保存 API Key，无需修改 Docker Compose 或重装已有服务端插件。这只改变酒馆页面的限制，不改变语音服务商 URL 的校验。仅在可信内网使用 HTTP，公网仍请使用 HTTPS。
 
-0.5 新增酒馆内置服务端插件。需要用 Breeze 官方、希望跨设备共享配置，或供应商不支持 CORS 时，使用下方的服务端安装方式，不必运行额外的 VoiceHub 容器。没有服务端接口时，前端仍自动进入「浏览器直连」。已有独立桥接的实例可以继续使用，不要同时装两个 `voice-hub` 服务端插件。
+默认优先使用已安装的酒馆服务端插件。没有服务端时自动进入「浏览器直连」；已有服务端的实例也可在「设置 → 连接方式」选「浏览器直连」。两个模式各自保存配置，切换不会覆盖原来的数据。浏览器直连的 API Key 只保留在当前页面，刷新或换设备需重新输入。使用 Breeze 官方、百炼新加坡官方、跨设备共享配置，或供应商不支持 CORS 时，可选装下方的酒馆服务端插件，无需额外 Docker 容器。
 
 | 接入方式 | 浏览器直连配置 |
 | --- | --- |
@@ -14,11 +14,12 @@
 | IndexTTS 原版 | 输入已运行的 IndexTTS 完整合成 URL（以 `/v1/audio/speech` 结尾），选择服务端音色或手填文件名。此扩展不会运行模型。 |
 | Breeze、IndexTTS、MiniMax 第三方 | 填写支持浏览器 CORS 的服务商合成 URL、协议、模型 ID，按需输入密钥。可配置音色列表 URL，或在角色页手填音色 ID。 |
 | CosyVoice 第三方 / 自建 | 填写支持 CORS 的 OpenAI 兼容合成 URL、模型 ID，按需输入 Key。可配置音色列表 URL，或在角色页手填音色 ID。 |
+| CosyVoice 阿里云百炼官方 · 北京 | 只装 Git 扩展即可。选择模型并输入北京 API Key，Workspace ID 可选。保存后自动拉取复刻音色，也可按 ID 查询或手动收藏。合成使用百炼官方 HTTP API。 |
 
 ### CosyVoice
 
-- **阿里云百炼官方**：加载 v0.8.1 酒馆服务端插件并更新 Git 扩展。在「服务商 → CosyVoice」选「阿里云百炼官方 · 北京」或「阿里云百炼官方 · 新加坡」。使用 `cosyvoice-v3.5-plus` 时选北京。填写该地域的 API Key 和创建音色时的 Workspace ID，不填 Workspace ID 时使用区域共享域名。点「保存连接」，VoiceHub 通过百炼 [音色列表 API](https://www.alibabacloud.com/help/zh/model-studio/voice-clone-design-http-api) 拉取可用的 CosyVoice 复刻音色，不再受连接默认模型限制。去「角色」把供应商选为 CosyVoice，从「音色库」选音色并保存，模型会随音色填入。列表可用「获取音色」重新拉取；不需要上传参考录音或手填 ID。v3.5 没有系统音色。
-- **找不到官方入口？** 面板标题如果是「浏览器直连」，百炼官方条目不可选，需加载酒馆服务端插件；`18081` 的模拟实验室也不会连接真实百炼。只更新 Git 网页扩展不会更新服务端文件。
+- **阿里云百炼官方**：在「服务商 → CosyVoice」选「阿里云百炼官方 · 北京」或「阿里云百炼官方 · 新加坡」。使用 `cosyvoice-v3.5-plus` 时选北京。填该地域的 API Key；不填 Workspace ID 时使用区域共享域名。点「保存连接」，VoiceHub 通过百炼 [音色列表 API](https://www.alibabacloud.com/help/zh/model-studio/voice-clone-design-http-api) 拉取可用的 CosyVoice 复刻音色。去「角色」把供应商选为 CosyVoice，从「音色库」选音色并保存，模型会随音色填入。列表可用「获取音色」重新拉取；不需要上传参考录音或手填 ID。v3.5 没有系统音色。
+- **什么时候需要服务端？** 浏览器直连的北京站使用[官方 HTTP API](https://help.aliyun.com/zh/model-studio/cosyvoice-tts-http-api)。新加坡官方保留酒馆服务端 WebSocket 接入。已有酒馆服务端且希望在该模式跨模型拉取和按 ID 查询时，服务端版本需为 v0.8.1；Git 网页扩展更新不会覆盖已安装的服务端。`18081` 的模拟实验室不会连接真实百炼。
 - **复刻音色未列出**：确认连接使用创建音色的账号、地域和业务空间的 API Key，且百炼音色状态为 `OK`。在「我的音色」填入完整 ID，点「查询并保存」，通过 `query_voice` 核对可用状态并保存模型。也可点「保存音色」离线保存 ID；手填不会绕过百炼权限或审核。
 - **自建 / 第三方**：选「OpenAI 兼容 / 自建」，填完整 `/v1/audio/speech` 风格 URL 和模型 ID，端点需返回 WAV。浏览器直连需 HTTPS 和 CORS；服务端模式需先登记 HTTPS 来源。开源 CosyVoice 原始 FastAPI 示例的 `/inference_sft` 和参考音频上传不是该协议，请使用兼容网关或现成的兼容服务。VoiceHub 不运行或训练模型。
 
@@ -31,7 +32,7 @@ Breeze 官方接口当前不允许浏览器跨域请求；需安装下方服务�
 以下以 SillyTavern 1.18.0 为基准。服务端插件使用同源 `/api/plugins/voice-hub`，复用酒馆登录与 CSRF，不监听新端口、不安装 npm 依赖，也不启动额外容器。**Git URL 只安装网页扩展**；服务端文件需由 NAS 管理员安装一次。网页扩展的 Git 更新不会自动执行服务端代码。
 
 1. 先备份酒馆配置和数据。确认 NAS 原 Compose 已持久挂载 `config`、`data` 和 `plugins`；都有挂载时不用编辑 Compose。安装前审核 `plugins` 内的其他代码，因为酒馆的服务端开关会一起启用这些插件。旧独立桥接使用同一插件 ID，迁移前须先停用旧桥接。
-2. 下载 GitHub Releases 的 `VoiceHub-0.8.0-server-plugin.zip`，解压到宿主现有 `plugins` 挂载源。也可用同版本仓库，把 `service/index.mjs`、`service/runtime.mjs`、`service/providers.mjs`、`service/endpoints.mjs`、`service/cosyvoice.mjs`、`service/voice-list.mjs` 复制到 `plugins/voice-hub`。目录最终是 `plugins/voice-hub/index.mjs`。不要把整个仓库、前端 `index.js` 或旧 `bridge/index.mjs` 放进此目录。
+2. 下载 GitHub Releases 的 `VoiceHub-0.8.1-server-plugin.zip`，解压到宿主现有 `plugins` 挂载源。也可从 v0.8.1 标签，把 `service/index.mjs`、`service/runtime.mjs`、`service/providers.mjs`、`service/endpoints.mjs`、`service/cosyvoice.mjs`、`service/voice-list.mjs` 复制到 `plugins/voice-hub`。目录最终是 `plugins/voice-hub/index.mjs`。不要把整个仓库、前端 `index.js` 或旧 `bridge/index.mjs` 放进此目录。
 3. Breeze、MiniMax 和 CosyVoice 官方 API 无需登记 URL。若使用原版 IndexTTS 或第三方服务，按下面的例子设置酒馆 `data` 挂载源下的 `_voicehub/config.json`；不存在该文件时仅启用官方云端目标。先确认酒馆容器的进程可读写 `_voicehub`，不要把这个目录暴露为网页资源：
 
 ```json
@@ -59,7 +60,7 @@ SQLite、缓存与加密密钥保存在 `data/_voicehub`；备份需纳入此目
 
 1. “角色”：为当前角色卡和方案选择服务商、模型和音色。刷新音色库或手动输入音色 ID。切换供应商需重新选择音色。“导入原版”只预览并新增旧扩展当前角色卡中没有冲突的映射；原版按角色序号存储，请核对名字。文件名不等同于云端 ID。
 
-在「服务商 → 对应服务商 → 我的音色」可保存手填 ID 或 IndexTTS 文件名，也可填写便于辨认的名称。个人音色按酒馆账号和接入方式保存，出现在角色的「音色库」中，不需要先拉取列表。百炼官方模式优先从完整 ID 识别模型，无法识别时可手动指定。移出个人音色库不会删除已有角色绑定或云端音色。手动保存只需更新网页扩展；跨模型拉取和「查询并保存」还需更新至 v0.8.1 服务端。
+在「服务商 → 对应服务商 → 我的音色」可保存手填 ID 或 IndexTTS 文件名，也可填写便于辨认的名称。个人音色按酒馆账号和接入方式保存，出现在角色的「音色库」中，不需要先拉取列表。百炼官方模式优先从完整 ID 识别模型，无法识别时可手动指定。移出个人音色库不会删除已有角色绑定或云端音色。
 2. “设置”：GAL 识别 `[小夏|惊喜][0,0,0,0,0,0,0.8,0.2]|「你怎么来了？」`。配音语言只读取紧邻的 `@VOICE-JA: ...` 等行，不额外调用语言模型。听书模式按标点分句、使用旁白。可选注入只面向 Chat Completion 提示词事件。保存前检查正则。不要同时启用两个播放器的提示词和自动推理。
 3. “配音”：单句、整条或只预生成。播放时可关闭面板，使用浮窗。缓存键包含账号、服务版本、模型、音色、语速、台词和情绪。缓存默认 512 MiB、30 天；任务约 24 小时，面板恢复最近 12 个任务中的匹配项。缺失音色不会发给其他供应商。未知结果请先核对账单，停止不保证撤销上游费用。
 4. “服务商”：四套连接由管理员维护，普通用户共享已配置的服务额度；不要开放给不信任的账号。每家都可设置兼容服务的完整 URL。切换区域、协议、工作空间或 URL 不会沿用旧密钥。IndexTTS 只保留“原版兼容 / 本地”和“第三方服务”。旧的已移除模式不再外连；需要管理员重新保存连接，再重新绑定旧音色。已保存配置不代表通过合成验证。

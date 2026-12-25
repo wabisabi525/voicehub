@@ -1,5 +1,6 @@
 import { createDirectProviders, directURL, miniMaxModels } from './direct-providers.js';
 import { voiceListOptions } from './service/voice-list.mjs';
+import { cosyVoiceModels, cosyWorkspace } from './service/endpoints.mjs';
 
 const storeKey = 'voicehub-direct-v1';
 const defaults = {
@@ -10,7 +11,7 @@ const defaults = {
 };
 const modes = {
   minimax: ['cn', 'global', 'third'], breeze: ['cloud', 'third'],
-  index: ['original', 'third'], cosyvoice: ['third'],
+  index: ['original', 'third'], cosyvoice: ['cn', 'third'],
 };
 const active = (job) => job.lines.some((line) => ['queued', 'running'].includes(line.status));
 const cacheLimit = 32 * 1024 ** 2;
@@ -26,9 +27,10 @@ export function createDirect(accountStorage, { adapters = createDirectProviders(
   const profiles = structuredClone(defaults);
   for (const id of Object.keys(profiles)) {
     const p = saved.profiles?.[id];
-    if (p && modes[id].includes(p.mode) && (id !== 'cosyvoice' || p.protocol === 'openai')) {
-      const { mode, model, url, protocol, version, voiceListURL, voiceListFormat } = p;
-      profiles[id] = { mode, model, url, protocol, version, voiceListURL, voiceListFormat };
+    if (p && modes[id].includes(p.mode) &&
+      (id !== 'cosyvoice' || (p.mode === 'third' ? p.protocol === 'openai' : cosyVoiceModels.includes(p.model)))) {
+      const { mode, model, url, protocol, version, voiceListURL, voiceListFormat, workspace } = p;
+      profiles[id] = { mode, model, url, protocol, version, voiceListURL, voiceListFormat, workspace };
     }
   }
   const keys = new Map();
@@ -39,7 +41,8 @@ export function createDirect(accountStorage, { adapters = createDirectProviders(
   const configured = (id, p) => p.mode === 'third' || p.mode === 'original' ? !!p.url : keys.has(id);
   const viewProfiles = () => Object.fromEntries(Object.entries(profiles).map(([id, p]) => [
     id,
-    { ...p, configured: configured(id, p), keyPresent: keys.has(id), ...(id === 'minimax' ? { modelOptions: miniMaxModels } : {}) },
+    { ...p, configured: configured(id, p), keyPresent: keys.has(id), ...(id === 'minimax' ? { modelOptions: miniMaxModels } :
+      id === 'cosyvoice' ? { modelOptions: cosyVoiceModels } : {}) },
   ]));
   const usesURL = (mode) => mode === 'third' || mode === 'original';
   const clean = (value, max) => typeof value === 'string' && value.trim() && value.length <= max;
@@ -79,19 +82,21 @@ export function createDirect(accountStorage, { adapters = createDirectProviders(
     if (!clean(data.model, 128)) throw Error('请填写模型 ID');
     const model = data.model.trim();
     if (id === 'minimax' && mode !== 'third' && !miniMaxModels.includes(model)) throw Error('请选择官方 MiniMax 模型');
+    if (id === 'cosyvoice' && mode === 'cn' && !cosyVoiceModels.includes(model)) throw Error('请选择官方 CosyVoice 模型');
     const protocol = mode === 'third' ? data.protocol : undefined;
     if (mode === 'third' && (!['native', 'openai'].includes(protocol) || (id === 'cosyvoice' && protocol !== 'openai')))
       throw Error('不支持该协议');
     const url = usesURL(mode) ? directURL(data.url, id, mode, protocol, pageProtocol) : undefined;
+    const workspace = id === 'cosyvoice' && mode === 'cn' ? cosyWorkspace(data.workspace) : undefined;
     const voiceList = mode === 'third' ? voiceListOptions(data.voiceListURL, data.voiceListFormat, url) : {};
     const prev = profiles[id];
-    const sameTarget = prev.mode === mode && prev.url === url && prev.protocol === protocol;
+    const sameTarget = prev.mode === mode && prev.url === url && prev.protocol === protocol && prev.workspace === workspace;
     const entered = data.key?.trim();
     if (entered && !clean(entered, 512)) throw Error('API Key 过长');
     if (!sameTarget || data.clear) keys.delete(id);
     if (entered && !data.clear) keys.set(id, entered);
     for (const job of jobs.values()) if (active(job) && job.lines.some((l) => l.provider === id)) cancel(job);
-    profiles[id] = { mode, model, url, protocol, ...voiceList, version: (prev.version || 0) + 1 };
+    profiles[id] = { mode, model, url, protocol, workspace, ...voiceList, version: (prev.version || 0) + 1 };
     persist();
     return viewProfiles();
   }
@@ -148,6 +153,7 @@ export function createDirect(accountStorage, { adapters = createDirectProviders(
   async function api(path, data) {
     if (path === 'state') return {
       admin: true, mock: false, direct: true, profiles: viewProfiles(), settings: structuredClone(settings),
+      cosyVoiceOfficialList: true, cosyVoiceOfficialQuery: true,
       cache: { count: cache.size, bytes }, recent: [...jobs.values()].reverse().map(view),
     };
     if (path === 'settings') {
@@ -161,6 +167,11 @@ export function createDirect(accountStorage, { adapters = createDirectProviders(
       cache.clear();
       bytes = 0;
       return { ok: true };
+    }
+    if (path === 'voices/cosyvoice/query') {
+      const p = profile('cosyvoice');
+      if (p.mode !== 'cn' || !clean(data?.id, 200)) throw Error('请使用百炼北京官方连接并填写完整音色 ID');
+      return adapters.queryCosyVoice(p, data.id.trim(), keys.get('cosyvoice'));
     }
     if (path.startsWith('voices/')) {
       const id = path.split('/')[1];

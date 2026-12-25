@@ -247,3 +247,61 @@ test('browser direct CosyVoice accepts a key on HTTP without persisting it or re
   }
   assert.equal(direct.audio('direct', 0).type, 'audio/wav');
 });
+
+test('Git-only official Beijing mode lists, queries and decodes SSE audio without storing credentials', async () => {
+  let stored;
+  const storage = { getItem: () => stored ?? null, setItem: (_name, value) => { stored = value; } };
+  const requests = [];
+  const voice = { id: clonedId, name: 'fixture-ab0123', model: line.model };
+  const direct = createDirect(storage, { pageProtocol: 'http:', adapters: createDirectProviders({
+    request: async (raw, opts) => {
+      const url = new URL(raw);
+      const body = JSON.parse(opts.body);
+      requests.push([url, body]);
+      assert.equal(url.hostname, 'dashscope.aliyuncs.com');
+      assert.equal(opts.headers.authorization, `Bearer ${key}`);
+      assert.equal(opts.method, 'POST');
+      assert.equal(opts.redirect, 'error');
+      if (url.pathname.endsWith('/customization')) {
+        return body.input.action === 'list_voice'
+          ? Response.json({ output: { voice_list: [voiceRow(clonedId)] } })
+          : Response.json({ output: { status: 'OK', target_model: line.model } });
+      }
+      assert.equal(url.pathname, '/api/v1/services/audio/tts/SpeechSynthesizer');
+      assert.equal(opts.headers['x-dashscope-sse'], 'enable');
+      assert.deepEqual(body, { model: line.model, input: {
+        text: 'Hello', voice: clonedId, format: 'mp3', sample_rate: 22050, rate: 1.1, instruction: 'Calm',
+      } });
+      const audio = wav();
+      const sse = [audio.subarray(0, 160), audio.subarray(160)].map((bytes) =>
+        `event:result\r\ndata:${JSON.stringify({ output: { type: 'sentence-synthesis', audio: { data: bytes.toString('base64') } } })}\r\n\r\n`).join('');
+      return new Response(`${sse}event:result\r\ndata:{"output":{"finish_reason":"stop"}}\r\n\r\n`, {
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    },
+  }) });
+  const profile = { id: 'cosyvoice', mode: 'cn', model: 'cosyvoice-v3-flash', key };
+  assert.equal((await direct.api('state')).cosyVoiceOfficialQuery, true);
+  await assert.rejects(direct.api('providers', { ...profile, workspace: 'host.example' }), /Workspace ID/);
+  await assert.rejects(direct.api('providers', { ...profile, mode: 'global' }), /不支持/);
+  await direct.api('providers', profile);
+  assert.equal(stored.includes(key), false);
+  assert.ok((await direct.api('voices/cosyvoice')).some((entry) => entry.id === voice.id && entry.model === voice.model));
+  assert.deepEqual(await direct.api('voices/cosyvoice/query', { id: clonedId }), { ...voice, status: 'OK' });
+  const job = await direct.api('jobs', { requestId: 'browser-cn', card: 'test', revision: 'one', segments: [{ ...line, voice: clonedId }] });
+  for (let i = 0; i < 50; i++) {
+    const blob = direct.audio(job.id, 0);
+    if (blob) {
+      assert.deepEqual(Buffer.from(await blob.arrayBuffer()), wav());
+      break;
+    }
+    assert.ok(i < 49, 'CosyVoice SSE audio missing');
+    await setTimeout(10);
+  }
+  assert.deepEqual(requests.slice(0, 2).map(([, body]) => body.input.action), ['list_voice', 'query_voice']);
+  await direct.api('providers', { ...profile, key: undefined, workspace: 'llm-test' });
+  assert.equal((await direct.api('state')).profiles.cosyvoice.keyPresent, false);
+  const reloaded = await createDirect(storage, { pageProtocol: 'http:' }).api('state');
+  assert.equal(reloaded.profiles.cosyvoice.workspace, 'llm-test');
+  assert.equal(reloaded.profiles.cosyvoice.keyPresent, false);
+});

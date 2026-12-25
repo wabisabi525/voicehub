@@ -50,7 +50,7 @@ const providerAvailable = (id) => Object.hasOwn(state.profiles, id) &&
 const providerNames = () => Object.fromEntries(Object.entries(names).filter(([id]) => providerAvailable(id)));
 const useModelSelect = (id) => id === 'minimax' || id === 'cosyvoice';
 const supportsVoiceList = () => state.direct || state.thirdPartyVoiceList;
-const liveCosyVoice = () => !!state.cosyVoiceOfficialList && !state.mock && !state.direct &&
+const liveCosyVoice = () => !!state.cosyVoiceOfficialList && !state.mock &&
   ['cn', 'global'].includes(state.profiles.cosyvoice?.mode);
 const officialCosyProfile = (id) => id === 'cosyvoice' && ['cn', 'global'].includes(state.profiles[id]?.mode);
 const savedVoices = (id) => manualVoices(prefs.manualVoices, id, state.profiles[id]?.mode);
@@ -60,9 +60,12 @@ const icon = (key) => `<i class="fa-solid fa-${key}" aria-hidden="true"></i>`;
 const button = (act, key, label, text = '') =>
   `<button type="button" data-act="${act}" title="${label}" aria-label="${label}">${icon(key)}${text ? ` ${text}` : ''}</button>`;
 const base = '/api/plugins/voice-hub/';
+const directPreferenceKey = 'voicehub-force-browser';
+const preferDirect = () => context().accountStorage.getItem(directPreferenceKey) === '1';
 let direct = null;
 let bridgeFound = false;
 async function api(path, data) {
+  if (!direct && !bridgeFound && path === 'state' && preferDirect()) direct = createDirect(context().accountStorage);
   if (direct) return direct.api(path, data);
   const r = await fetch(base + path, {
     cache: 'no-store',
@@ -330,13 +333,13 @@ function render() {
           : ''
       }
       ${state.direct && provider === 'index' ? `<div id="vh-original-url" ${p.mode === 'original' ? '' : 'hidden'}><label>IndexTTS 合成 URL<input id="vh-index-url" type="url" autocomplete="off" maxlength="800" placeholder="https://tts.example.test/v1/audio/speech" value="${esc(p.mode === 'original' ? p.url : '')}"></label></div>` : ''}
-      ${!state.direct && state.admin && provider === 'cosyvoice' ? `<div id="vh-workspace-fields" ${p.mode === 'third' ? 'hidden' : ''}><label>Workspace ID（可选）<input id="vh-workspace" maxlength="63" autocomplete="off" value="${esc(p.workspace)}"></label></div>` : ''}
+      ${state.admin && provider === 'cosyvoice' ? `<div id="vh-workspace-fields" ${p.mode === 'third' ? 'hidden' : ''}><label>Workspace ID（可选）<input id="vh-workspace" maxlength="63" autocomplete="off" value="${esc(p.workspace)}"></label></div>` : ''}
       ${providerModelFields(p)}
       <label>${state.direct ? 'API Key（仅本页）' : 'API Key'}<input type="password" autocomplete="new-password" id="vh-key" ${state.mock ? 'disabled' : ''} placeholder="${state.mock ? '模拟环境 · 无需密钥' : (p.keyPresent ?? p.configured) ? '已配置 · 留空不变' : '未配置'}"></label>
       ${state.admin && !state.mock && location.protocol === 'http:' && !globalThis.isSecureContext ? '<p>当前酒馆页面未加密。仅在可信内网配置密钥，公网请使用 HTTPS。</p>' : ''}
       <div class="vh-row">${button('connect', 'floppy-disk', '保存连接', '保存连接')}${state.mock ? '' : button('clear-key', 'key', '清除密钥')}</div></fieldset>
       ${state.direct && provider === 'breeze' && p.mode === 'cloud' ? '<p>Breeze 官方接口需要 VoiceHub 酒馆服务端插件，或改用支持 CORS 的第三方接口。</p>' : ''}
-      ${provider === 'cosyvoice' && state.direct ? '<p>阿里云百炼官方接入需加载 VoiceHub 酒馆服务端插件；浏览器直连仅支持兼容接口。</p>' : ''}
+      ${provider === 'cosyvoice' && state.direct ? '<p>百炼新加坡官方需使用酒馆服务端；浏览器直连支持北京官方与兼容接口。</p>' : ''}
       ${provider === 'cosyvoice' && state.mock ? '<p>当前为模拟环境，不连接阿里云百炼。</p>' : ''}
       ${provider === 'cosyvoice' && !state.direct && !state.mock && !state.cosyVoiceOfficialList ? '<p>更新 VoiceHub 酒馆服务端插件后可拉取百炼复刻音色。</p>' : ''}
       ${state.embedded && provider === 'index' && p.mode === 'original' && !p.configured ? '<p>未配置原版 IndexTTS 合成 URL。</p>' : ''}
@@ -353,7 +356,8 @@ function render() {
       <div id="vh-voice-rows">${voiceRows(provider)}</div>`;
   } else {
     const checks = { inline: '聊天正文逐句播放按钮', inject: '注入角色与情绪提示词', auto: '自动预生成', progressive: '边生成边播放' };
-    section.innerHTML = `<label>解析模式<select data-pref="mode">${options({ gal: 'GAL 对话', book: '听书' }, prefs.mode)}</select></label>
+    section.innerHTML = `<label>连接方式<select id="vh-connection">${options({ auto: '自动', browser: '浏览器直连' }, preferDirect() ? 'browser' : 'auto')}</select></label>
+      <label>解析模式<select data-pref="mode">${options({ gal: 'GAL 对话', book: '听书' }, prefs.mode)}</select></label>
       <label>配音语言<select data-pref="lang">${options({ '': '原文', JA: '日语', EN: '英语', ES: '西班牙语', AR: '阿拉伯语' }, prefs.lang)}</select></label>
       ${Object.entries(checks)
         .map(
@@ -384,9 +388,8 @@ function render() {
 }
 function providerModes(id, selected) {
   if (id !== 'cosyvoice' || !state.direct) return options(modes[id], selected);
-  return `<option value="third" selected>${modes[id].third}</option>
-    <option value="cn" disabled>${modes[id].cn}</option>
-    <option value="global" disabled>${modes[id].global}</option>`;
+  const { global, ...browserModes } = modes[id];
+  return `${options(browserModes, selected)}<option value="global" disabled>${global}</option>`;
 }
 
 function manualVoiceListFields(id, p) {
@@ -977,6 +980,16 @@ dialog.oninput = (e) => {
 dialog.onchange = async (e) => {
   const el = e.target;
   try {
+    if (el.id === 'vh-connection') {
+      const browser = el.value === 'browser';
+      if (!confirm('切换连接方式会重新载入页面。服务端和浏览器配置分别保存。继续吗？')) {
+        el.value = preferDirect() ? 'browser' : 'auto';
+        return;
+      }
+      context().accountStorage.setItem(directPreferenceKey, browser ? '1' : '0');
+      location.reload();
+      return;
+    }
     if (el.id === 'vh-set') {
       initCard().current = el.value;
       dirty = true;

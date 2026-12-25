@@ -1,4 +1,6 @@
 import { parseVoiceList, voiceListOptions } from './service/voice-list.mjs';
+import { cosyVoiceHost, cosyVoiceSamples, listCosyVoiceVoices, queryCosyVoice } from './service/cosyvoice.mjs';
+import { cosyVoiceModels } from './service/endpoints.mjs';
 
 export const miniMaxModels = Object.freeze([
   'speech-2.8-hd', 'speech-2.8-turbo', 'speech-2.6-hd', 'speech-2.6-turbo',
@@ -8,6 +10,27 @@ const mini = (mode) => mode === 'cn' ? 'https://api.minimax.cn' : 'https://api.m
 const breeze = 'https://api.breeze.blue/v1';
 const maxBytes = 24 * 1024 ** 2;
 const emotions = ['happy', 'angry', 'sad', 'fearful', 'disgusted', 'sad', 'surprised', 'calm'];
+const codeLabel = (code) => typeof code === 'string' && /^[\w.-]{1,64}$/.test(code) ? ` ${code}` : '';
+
+function cosyVoiceAudio(sse) {
+  const chunks = [];
+  let ended = false;
+  for (const event of sse.split(/\r?\n\r?\n/)) {
+    const data = event.split(/\r?\n/).filter((line) => line.startsWith('data:')).map((line) => line.slice(5)).join('\n');
+    if (!data) continue;
+    const { code, output } = JSON.parse(data);
+    if (code) throw Error(`服务商 业务错误${codeLabel(code)} · 检查模型、音色及权限`);
+    if (output?.type === 'sentence-synthesis' && output.audio?.data) {
+      chunks.push(Uint8Array.from(atob(output.audio.data), (c) => c.charCodeAt(0)));
+    }
+    if (output?.finish_reason === 'stop') {
+      ended = true;
+      break;
+    }
+  }
+  if (!ended || !chunks.length) throw Error('百炼未返回完整音频');
+  return new Blob(chunks);
+}
 
 export function directURL(raw, id, mode, protocol, pageProtocol) {
   const template = id === 'breeze' && mode === 'third' && protocol === 'native';
@@ -37,6 +60,7 @@ export function createDirectProviders({ request = fetch } = {}) {
     const headers = {};
     if (body) headers['content-type'] = 'application/json';
     if (key) headers[kind === 'breeze' ? 'xi-api-key' : 'authorization'] = kind === 'breeze' ? key : `Bearer ${key}`;
+    if (kind === 'bailian-sse') headers['x-dashscope-sse'] = 'enable';
     const timeout = AbortSignal.timeout(60000);
     let response;
     try {
@@ -50,7 +74,8 @@ export function createDirectProviders({ request = fetch } = {}) {
       if (signal?.aborted) throw Error('请求已停止');
       throw Error(timeout.aborted ? '服务商响应超时，结果未知' : '浏览器连接失败：请检查网络、HTTPS 和服务商 CORS 设置');
     }
-    if (!response.ok) throw Error(`服务商 HTTP ${response.status}${[401, 403].includes(response.status) ? ' · 检查密钥、区域及权限' : ''}`);
+    if (!response.ok && kind !== 'bailian-json')
+      throw Error(`服务商 HTTP ${response.status}${[401, 403].includes(response.status) ? ' · 检查密钥、区域及权限' : ''}`);
     const chunks = [];
     let size = 0;
     const reader = response.body?.getReader();
@@ -65,13 +90,19 @@ export function createDirectProviders({ request = fetch } = {}) {
       chunks.push(value);
     }
     const blob = new Blob(chunks);
+    if (kind === 'bailian-sse' && response.headers.get('content-type')?.includes('text/event-stream')) {
+      return audioBlob(cosyVoiceAudio(await blob.text()));
+    }
     if (!voiceList && (kind === 'breeze' || kind === 'wav')) return audioBlob(blob, kind === 'wav');
     let data;
     try {
       data = JSON.parse(await blob.text());
     } catch {
+      if (!response.ok && kind === 'bailian-json') return { code: `HTTP-${response.status}` };
       throw Error('服务商未返回有效 JSON');
     }
+    if (!response.ok) return { code: data?.code || `HTTP-${response.status}` };
+    if (kind === 'bailian-sse') throw Error(data?.code ? `服务商 业务错误${codeLabel(data.code)}` : '百炼未返回流式音频');
     if (data?.base_resp?.status_code) throw Error(`服务商业务错误 ${Number(data.base_resp.status_code)}`);
     return data;
   }
@@ -85,6 +116,8 @@ export function createDirectProviders({ request = fetch } = {}) {
     return new Blob([blob], { type: wav ? 'audio/wav' : 'audio/mpeg' });
   }
 
+  const enrollment = (key) => (url, body, signal) => call(url, key, body, 'bailian-json', signal, true);
+
   async function list(id, p, key) {
     if (p.mode === 'third') {
       const { voiceListURL, voiceListFormat } = voiceListOptions(p.voiceListURL, p.voiceListFormat, p.url);
@@ -92,6 +125,11 @@ export function createDirectProviders({ request = fetch } = {}) {
       const kind = id === 'breeze' && p.protocol === 'native' ? 'breeze' : 'json';
       return parseVoiceList(await call(voiceListURL, key,
         voiceListFormat === 'minimax' ? { voice_type: 'all' } : undefined, kind, undefined, true));
+    }
+    if (id === 'cosyvoice') {
+      const enrolled = await listCosyVoiceVoices(p, enrollment(key));
+      const ids = new Set(enrolled.map(({ id }) => id));
+      return [...enrolled, ...cosyVoiceSamples(p).filter(({ id }) => !ids.has(id))];
     }
     let rows;
     if (id === 'minimax') {
@@ -117,7 +155,15 @@ export function createDirectProviders({ request = fetch } = {}) {
     if (custom && p.protocol === 'openai') {
       return call(custom, key, { model, input: text, voice, speed, response_format: 'wav' }, 'wav', signal);
     }
-    if (provider === 'cosyvoice') throw Error('官方 CosyVoice 需要 VoiceHub 酒馆服务端插件');
+    if (provider === 'cosyvoice') {
+      if (p.mode !== 'cn' || !cosyVoiceModels.includes(model)) throw Error('请选择受支持的百炼北京模型');
+      const url = `https://${cosyVoiceHost(p)}/api/v1/services/audio/tts/SpeechSynthesizer`;
+      return call(url, key, {
+        model,
+        input: { text, voice, format: 'mp3', sample_rate: 22050,
+          rate: speed || 1, ...(model.startsWith('cosyvoice-v3.5-') && line.expression && { instruction: line.expression }) },
+      }, 'bailian-sse', signal);
+    }
     if (provider === 'minimax') {
       const data = await call(custom || mini(p.mode) + '/v1/t2a_v2', key, {
         model, text, stream: false, output_format: 'hex',
@@ -145,5 +191,5 @@ export function createDirectProviders({ request = fetch } = {}) {
       ...(emotion?.length ? { emo_control_method: 2, emo_vec: emotion, emo_vector: emotion, emo_weight: emoAlpha } : {}),
     }, 'wav', signal);
   }
-  return { list, synth };
+  return { list, synth, queryCosyVoice: (p, id, key) => queryCosyVoice(p, id, enrollment(key)) };
 }

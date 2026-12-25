@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { cosyVoiceModels, cosyWorkspace } from './endpoints.mjs';
 
 const regions = {
@@ -7,7 +6,7 @@ const regions = {
 };
 const audioLimit = 24 * 1024 ** 2;
 
-function cosyVoiceHost(profile) {
+export function cosyVoiceHost(profile) {
   if (!Object.hasOwn(regions, profile.mode)) throw Error('未设置受支持的 CosyVoice 接入方式');
   const [shared, zone] = regions[profile.mode];
   const workspace = cosyWorkspace(profile.workspace);
@@ -86,7 +85,7 @@ export function synthesiseCosyVoice(line, profile, {
   const url = cosyVoiceURL(profile);
   const deadline = AbortSignal.timeout(timeout);
   const abort = signal ? AbortSignal.any([signal, deadline]) : deadline;
-  const taskId = randomUUID();
+  const taskId = crypto.randomUUID();
   return new Promise((resolve, reject) => {
     abort.throwIfAborted();
     const socket = openSocket(url, { headers: { Authorization: `Bearer ${profile.key}` } });
