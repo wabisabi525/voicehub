@@ -1,4 +1,4 @@
-# VoiceHub 0.8.0
+# VoiceHub 0.8.6
 
 ## Git URL 安装
 
@@ -54,7 +54,9 @@ SQLite、缓存与加密密钥保存在 `data/_voicehub`；备份需纳入此目
 
 ## 本机试用
 
-在本地开发树运行 `docker compose up -d`，打开 `http://127.0.0.1:18081/`。首次出现酒馆欢迎页时完成初始化。点击右下角 VoiceHub，或在“扩展”中打开 VoiceHub。选择“整条播放”可听三句固定样音。实际角色消息下方有配音列表、整楼播放和角色配置入口。长回复会自动分批合成并按原顺序播放；浏览器直连每批最多 200 段，酒馆服务端接入按旧版插件的 120 段和请求体上限自动拆分，无需升级插件。单句播放只合成所选片段。开启“聊天正文逐句播放按钮”后，能可靠匹配的 GAL 段落会出现单句按钮；带 iframe、折叠块或不明确的排版仍可从配音列表播放。
+在本地开发树运行 `docker compose up -d`，打开 `http://127.0.0.1:18081/`。首次出现酒馆欢迎页时完成初始化。点击右下角 VoiceHub，或在“扩展”中打开 VoiceHub。选择“整条播放”可听三句固定样音。实际角色消息下方有配音列表、整楼播放和角色配置入口。长回复会按顺序逐批合成，已就绪的句子直接复用；浏览器直连的整条播放按进度续批，酒馆服务端接入按现有插件的每批 120 段及请求体上限拆分，无需升级服务端插件。改点单句会停止尚未提交的整条续批；所选片段不在缓存或进行中的任务里时，只提交这一句。开启“聊天正文逐句播放按钮”后，能可靠匹配的 GAL 段落会出现单句按钮；带 iframe、折叠块或不明确的排版仍可从配音列表播放。
+
+同一页面有合成任务时，不再为后来收到的消息叠加自动预生成。酒馆服务端明确返回「排队任务过多，请稍后重试」时，VoiceHub 使用同一个请求 ID 延时最多重试三次。网络中断或结果未知时不会自动重发。使用已安装的 VoiceHub 服务端插件时，只更新网页扩展即可，不需要改 Docker Compose。
 
 测试版强制模拟。三句示例及通用试听由 Windows 自带语音离线生成，其他文本统一返回通用试听；不是三家云端模型的音质演示。服务不会外发语音请求，不接受密钥。原来的 18000、NAS 和本地模型都不是启动依赖。该端口仅供回环使用，默认测试用户无密码，不要转发公网。
 
@@ -101,6 +103,8 @@ docker compose -f tests/sillytavern-compose.yaml up -d --force-recreate
 docker compose -f tests/sillytavern-compose.yaml exec -T sillytavern node /voicehub-tests/sillytavern.mjs verify
 docker compose -f tests/sillytavern-compose.yaml stop
 ```
+
+`tests/playback.browser.js` 用模拟接口覆盖超长回复、单句切换和队列拒收。把本仓库静态服务在 `127.0.0.1:18987`，用 Playwright CLI 打开一个会话后运行 `playwright-cli run-code --filename=tests/playback.browser.js`。
 
 开发测试使用 Node 22.23+、Chrome 与 Docker Compose。运行 `npm ci --ignore-scripts` 后：
 

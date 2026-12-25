@@ -3,7 +3,10 @@ import { createDirect } from './direct.js';
 import { miniMaxModels } from './direct-providers.js';
 import { discoverVoiceList } from './voice-list-discovery.js';
 import { detectCosyVoiceModel, manualVoices, mergeVoiceLibrary, putManualVoice, voiceIdLimit, voiceNameLimit } from './voice-library.js';
-import { createPlaybackJob, linePending, mergeBatch, remotePending, restorePlaybackJob, splitBatches } from './job-batches.js';
+import {
+  bridgeQueueFull, createPlaybackJob, linePending, mergeBatch, remotePending,
+  restorePlaybackJob, reusable, splitBatches, waitForAdmission,
+} from './job-batches.js';
 const context = () => window.SillyTavern.getContext();
 const names = { minimax: 'MiniMax', breeze: 'Breeze', index: 'IndexTTS', cosyvoice: 'CosyVoice' };
 const models = {
@@ -85,7 +88,11 @@ async function api(path, data) {
     direct ??= createDirect(context().accountStorage);
     return direct.api(path, data);
   }
-  if (!r.ok) throw Error((await r.json().catch(() => ({}))).error || `VoiceHub HTTP ${r.status}`);
+  if (!r.ok) {
+    const error = Error((await r.json().catch(() => ({}))).error || `VoiceHub HTTP ${r.status}`);
+    if (path === 'jobs' && r.status === 400 && error.message === bridgeQueueFull) error.queueFull = true;
+    throw error;
+  }
   const value = await r.json();
   if (path === 'state') bridgeFound = true;
   return value;
@@ -143,6 +150,8 @@ let state,
   busy = false,
   dirty = false;
 let preview = null;
+let commands = Promise.resolve();
+let openingAuto = false;
 let savingLibrary = false;
 let queryingVoice = false;
 const voiceListFallback = new Set();
@@ -242,8 +251,7 @@ function currentRevision() {
     h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
   return String(h >>> 0);
 }
-function resetPlayer() {
-  const old = job?.active || preview;
+function stopAudio() {
   epoch++;
   audio.pause();
   audio.removeAttribute('src');
@@ -252,12 +260,18 @@ function resetPlayer() {
   audio.dataset.current = '';
   selected = -1;
   playing = false;
+  dock.hidden = true;
+}
+function resetPlayer() {
+  if (job) {
+    clearPending(job);
+    void detachActive(job).catch(() => {});
+  }
+  if (preview?.lines.some(remotePending)) void cancelRemote(preview.id).catch(() => {});
+  stopAudio();
   busy = false;
   job = null;
   preview = null;
-  dock.hidden = true;
-  if (direct && old?.lines.some(remotePending))
-    void direct.api(`jobs/${old.id}/cancel`).catch(report);
 }
 function readLines() {
   ({ lines, fallback: narrationFallback } = parseForPlayback(source, prefs));
@@ -280,12 +294,15 @@ async function open(index = null, page = 'lines', show = true) {
     sourceIndex = index;
     card = target;
   }
-  if (changed || !job || job.revision !== currentRevision()) readLines();
+  if (!job || job.revision !== currentRevision()) {
+    if (job) resetPlayer();
+    readLines();
+  }
   tab = show && index === null && page === 'lines' && state.direct &&
     !Object.values(state.profiles).some((p) => p.configured) ? 'providers' : page;
   render();
   if (show && tab === 'roles') loadRoleVoices();
-  if (job) void driveJob(job).catch(report);
+  if (job?.active && !job.batches.length) void driveJob(job).catch(report);
   return true;
 }
 open.turn = 0;
@@ -572,7 +589,7 @@ function sync() {
   dock.hidden = dialog.open || selected < 0;
   dock.querySelector('[data-act="mute"]').setAttribute('aria-pressed', String(audio.muted));
 }
-let endIndex = 0;
+let startIndex = 0, endIndex = 0;
 function tick() {
   if (!playing || selected < 0 || !job) return;
   const l = job.lines[selected];
@@ -590,7 +607,8 @@ function tick() {
     }
     return;
   }
-  if (!prefs.progressive && job.active?.id === l.audioJob && job.active?.lines.some(remotePending)) return;
+  if (startIndex !== endIndex && !prefs.progressive && job.active?.id === l.audioJob &&
+      job.active.lines.some(remotePending)) return;
   if (
     prefs.progressive &&
     selected === 0 &&
@@ -602,6 +620,7 @@ function tick() {
   const key = `${l.audioJob}/${l.audioIndex}`;
   if (audio.dataset.current === key) return;
   if (!setAudio(l.audioJob, l.audioIndex)) {
+    job.lines[selected] = { status: 'idle' };
     playing = false;
     sync();
     return;
@@ -625,6 +644,7 @@ function jump(i, end = lines.length - 1) {
   audio.pause();
   audio.dataset.current = '';
   selected = i;
+  startIndex = i;
   endIndex = end;
   playing = true;
   sync();
@@ -636,14 +656,60 @@ audio.onended = () => {
     selected++;
     sync();
     tick();
+    if (job?.batches.length) void driveJob(job).catch(report);
   }
 };
 audio.ontimeupdate = () => {
   if ($('#vh-time')) $('#vh-time').value = audio.duration ? (100 * audio.currentTime) / audio.duration : 0;
 };
-function clearPending(target) {
+function clearPending(target, keepIndex = -1, status = 'idle') {
   target.batches.length = 0;
-  for (const line of target.lines) if (line.status === 'waiting') line.status = 'cancelled';
+  const submitted = target.submitting;
+  if (submitted && !(submitted.offset === keepIndex && submitted.segments.length === 1)) {
+    submitted.controller.abort();
+    target.submitting = null;
+  }
+  target.lines.forEach((line, i) => {
+    if (line.status === 'waiting' && target.submitting?.offset !== i) target.lines[i] = { status };
+  });
+}
+function orderedCommand(run) {
+  const result = commands.then(run);
+  commands = result.catch(() => {});
+  return result;
+}
+const cancelRemote = (id) => orderedCommand(() => api(`jobs/${id}/cancel`, {}));
+async function detachActive(target, explicitlyStop = false) {
+  const batch = target.active;
+  if (!batch) return;
+  target.active = null;
+  if (!(batch.owned || explicitlyStop) || !batch.lines.some(remotePending)) return;
+  target.restored?.delete(batch.id);
+  target.lines.forEach((line, i) => {
+    if (line.audioJob === batch.id && remotePending(line)) target.lines[i] = { status: 'cancelled' };
+  });
+  return cancelRemote(batch.id);
+}
+function admit(payload, valid, received, signal) {
+  // A late POST response belongs to its original intent, not the newly opened message.
+  return waitForAdmission(() => orderedCommand(async () => {
+    if (!valid()) return;
+    const remote = await api('jobs', payload);
+    if (valid()) received(remote);
+    else if (remote.lines.some(remotePending)) {
+      await api(`jobs/${remote.id}/cancel`, {}).catch(() => {});
+    }
+  }), { valid, signal, onWait: () => notice('语音队列忙，等待可用位置…') });
+}
+function nextRestored(target) {
+  for (const batch of target.restored?.values() ?? []) {
+    if (batch.lines.some((line, i) => {
+      const index = batch.offset + i;
+      return (target.focus < 0 || target.focus === index) &&
+        remotePending(line) && target.lines[index]?.audioJob === batch.id;
+    })) return batch;
+  }
+  return null;
 }
 async function driveJob(target) {
   if (target.driving) return;
@@ -651,29 +717,36 @@ async function driveJob(target) {
   const activeCard = card;
   try {
     while (job === target) {
+      target.active ??= nextRestored(target);
       if (!target.active) {
-        const batch = target.batches.shift();
+        const batch = target.batches[0];
         if (!batch) return;
+        // Do not fill the browser's small in-memory audio cache far ahead of playback.
+        const ahead = prefs.progressive ? (selected === 0 ? Math.max(2, prefs.buffer - 1) : 2) : 0;
+        if (state.direct && batch.plan.play && (selected < 0 || batch.offset > selected + ahead)) return;
+        target.batches.shift();
         const { offset, segments } = batch;
-        let created;
+        batch.controller = new AbortController();
+        target.submitting = batch;
+        const valid = () => job === target && target.submitting === batch;
         try {
-          created = await api('jobs', {
-            segments, requestId: freshId(), revision: `${target.revision}:${offset}`, card: activeCard,
-          });
+          await admit({ segments, requestId: freshId(), revision: `${target.revision}:${offset}`, card: activeCard },
+            valid, (created) => {
+              target.active = { id: created.id, offset, lines: created.lines, owned: true, plan: batch.plan };
+              mergeBatch(target, created, offset);
+            }, batch.controller.signal);
         } catch (error) {
-          if (job !== target) return;
-          for (let i = 0; i < segments.length; i++) target.lines[offset + i] = { status: 'unknown', error: error.message };
+          if (!valid()) continue;
           clearPending(target);
+          for (let i = 0; i < segments.length; i++) {
+            target.lines[offset + i] = { status: error.queueFull ? 'idle' : 'unknown', error: error.message };
+          }
           sync();
           tick();
           throw error;
         }
-        if (job !== target) {
-          await api(`jobs/${created.id}/cancel`, {}).catch(() => {});
-          return;
-        }
-        target.active = { id: created.id, offset, lines: created.lines };
-        mergeBatch(target, created, offset);
+        if (!valid()) continue;
+        target.submitting = null;
         notice('');
         sync();
         tick();
@@ -682,19 +755,26 @@ async function driveJob(target) {
       if (batch.lines.some(remotePending)) {
         await new Promise((r) => setTimeout(r, 600));
         if (job !== target) return;
+        if (batch !== target.active) continue;
         let next;
         try {
           next = await api('jobs/' + batch.id);
         } catch {
-          if (job === target) notice('连接中断，回到页面后再查询');
-          return;
+          if (job === target && batch === target.active) {
+            notice('连接中断，回到页面后再查询');
+            return;
+          }
+          continue;
         }
         if (job !== target) return;
+        if (batch !== target.active) continue;
         batch.lines = next.lines;
-        mergeBatch(target, next, batch.offset);
+        mergeBatch(target, next, batch.offset, { onlyOwned: true });
       }
       if (!batch.lines.some(remotePending)) {
-        if (batch.lines.some((line) => ['failed', 'unknown', 'cancelled'].includes(line.status))) clearPending(target);
+        if (target.batches.length && target.batches[0].plan === batch.plan &&
+            batch.lines.some((line) => ['failed', 'unknown', 'cancelled'].includes(line.status))) clearPending(target);
+        target.restored?.delete(batch.id);
         target.active = null;
       }
       sync();
@@ -707,30 +787,45 @@ async function driveJob(target) {
 async function submit(play, index = -1, force = false) {
   if (busy) return;
   if (!lines.length) throw Error('这条消息没有可朗读的文字');
-  if (
-    !force &&
-    job &&
-    (index >= 0 ? [job.lines[index]] : job.lines).every(
-      (l) => l && (l.status === 'ready' || linePending(l)),
-    )
-  ) {
-    if (play) {
-      jump(Math.max(index, 0), index >= 0 ? index : lines.length - 1);
+  if (!Number.isInteger(index) || index < -1 || index >= lines.length) return;
+  const single = index >= 0, offset = single ? index : 0;
+  const end = single ? index : lines.length - 1;
+  const revision = currentRevision();
+  if (job?.revision !== revision) {
+    if (job) resetPlayer();
+    job = restorePlaybackJob(state.recent, card, revision, lines.length) ?? createPlaybackJob(revision, lines.length);
+  }
+  const target = job;
+  target.focus = index;
+  if (single) {
+    const line = target.lines[index];
+    // Leave an accepted batch alone if it is already supplying the selected line.
+    clearPending(target, index);
+    if (target.active && !(remotePending(line) && line.audioJob === target.active.id)) {
+      void detachActive(target).catch(() => {});
     }
-    await driveJob(job);
+    sync();
+  }
+  if (state.direct) {
+    for (let i = offset; i <= end; i++) {
+      const line = target.lines[i];
+      if (line.status === 'ready' && !direct.audio(line.audioJob, line.audioIndex)) target.lines[i] = { status: 'idle' };
+    }
+  }
+  const group = target.lines.slice(offset, end + 1);
+  if ((!force || group.some(linePending)) && group.every(reusable)) {
+    if (play) jump(offset, end);
+    await driveJob(target);
     return;
   }
-  if (job?.lines.some(linePending))
-    throw Error('请等待当前任务完成，或先停止');
+  const existing = (line) => linePending(line) || (!force && line.status === 'ready');
   if (
     !state.mock &&
-    (force || job?.lines.some((l) => l.status === 'unknown')) &&
+    (force || group.some((line) => line.status === 'unknown')) &&
     !confirm('重新提交可能再次计费，继续吗？')
   )
     return;
-  const offset = index < 0 ? 0 : index;
-  const segments = (index < 0 ? lines : lines.slice(index, index + 1)).map((line) => resolve(line));
-  if (!segments.length) return;
+  const segments = group.map((line, i) => existing(line) ? null : resolve(lines[offset + i]));
   const missing = segments.find((v) => v && !v.voice);
   if (missing) {
     tab = 'roles';
@@ -749,21 +844,21 @@ async function submit(play, index = -1, force = false) {
   if (dirty) {
     busy = true;
     const turn = epoch;
-    await save();
-    if (turn !== epoch) return;
+    try {
+      await save();
+    } finally {
+      if (turn === epoch) busy = false;
+    }
+    if (turn !== epoch || job !== target) return;
   }
-  const revision = currentRevision();
-  const target = job?.revision === revision ? job : createPlaybackJob(revision, lines.length);
-  resetPlayer();
-  target.batches = splitBatches(segments, offset, state.direct);
-  for (let i = 0; i < segments.length; i++) target.lines[offset + i] = { status: 'waiting' };
-  job = target;
+  const plan = { play };
+  for (const batch of splitBatches(segments, offset, state.direct, play)) {
+    target.batches.push({ ...batch, plan });
+    for (let i = batch.offset; i < batch.offset + batch.segments.length; i++) target.lines[i] = { status: 'waiting' };
+  }
   notice('正在提交…');
-  selected = play ? Math.max(index, 0) : -1;
-  endIndex = index < 0 ? lines.length - 1 : index;
-  playing = play;
-  sync();
-  tick();
+  if (play) jump(offset, end);
+  else sync();
   await driveJob(target);
 }
 async function action(code) {
@@ -778,10 +873,16 @@ async function action(code) {
     return;
   }
   if (act === 'stop') {
-    const id = job?.active?.id || preview?.id;
-    resetPlayer();
+    if (!job) {
+      resetPlayer();
+      sync();
+      return;
+    }
+    clearPending(job, -1, 'cancelled');
+    const cancelled = detachActive(job, true);
+    stopAudio();
     sync();
-    if (id) await api(`jobs/${id}/cancel`, {});
+    await cancelled;
     return;
   }
   if (act === 'toggle') {
@@ -791,6 +892,7 @@ async function action(code) {
     else if (audio.dataset.current) playAudio();
     else tick();
     sync();
+    if (playing && job?.batches.length) void driveJob(job).catch(report);
     return;
   }
   if (act === 'mute') {
@@ -801,8 +903,9 @@ async function action(code) {
   if (act === 'prev' || act === 'next') {
     const n = selected + (act === 'prev' ? -1 : 1);
     if (n < 0 || n >= lines.length) return;
-    if (job?.lines[n]?.status === 'idle') return submit(true, n);
-    jump(n);
+    if (startIndex === endIndex || !reusable(job?.lines[n])) return submit(true, n);
+    jump(n, endIndex);
+    if (job?.batches.length) void driveJob(job).catch(report);
     return;
   }
   if (act === 'play' || act === 'prepare') return submit(act === 'play');
@@ -905,12 +1008,10 @@ async function action(code) {
     const turn = epoch;
     busy = true;
     try {
-      const result = await api('jobs', { card, requestId: freshId(), revision: 'preview', segments: [seg] });
-      if (turn !== epoch) {
-        if (direct) await api(`jobs/${result.id}/cancel`, {});
-        return;
-      }
-      preview = result;
+      const valid = () => turn === epoch;
+      await admit({ card, requestId: freshId(), revision: 'preview', segments: [seg] },
+        valid, (result) => { preview = result; });
+      if (!valid() || !preview) return;
       const testId = preview.id;
       while (turn === epoch && remotePending(preview.lines[0])) {
         await new Promise((r) => setTimeout(r, 500));
@@ -922,6 +1023,8 @@ async function action(code) {
       if (epoch !== turn) return;
       if (preview.lines[0].status !== 'ready') throw Error(preview.lines[0].error || '试听失败');
       if (setAudio(preview.id, 0)) playAudio();
+    } catch (error) {
+      if (turn === epoch) throw error;
     } finally {
       if (turn === epoch) {
         busy = false;
@@ -1196,6 +1299,7 @@ function start() {
     });
   }
   c.eventSource.on(events.CHARACTER_MESSAGE_RENDERED, () => setTimeout(decorate, 0));
+  const hasPendingWork = () => job && (job.active || job.submitting || job.driving || job.batches.length);
   c.eventSource.on(events.MESSAGE_RECEIVED, (id, type) => {
     const { chat, streamingProcessor: stream } = context(),
       entry = chat[id];
@@ -1205,6 +1309,9 @@ function start() {
       entry?.is_user ||
       entry?.is_system ||
       !entry?.mes ||
+      openingAuto ||
+      hasPendingWork() ||
+      document.hidden ||
       dialog.open ||
       playing ||
       busy ||
@@ -1212,9 +1319,12 @@ function start() {
     )
       return;
     if (stream && (!stream.isFinished || stream.isStopped || stream.abortController?.signal.aborted)) return;
+    openingAuto = true;
     open(+id, 'lines', false)
-      .then((ok) => ok && !narrationFallback && lines.length && submit(false))
-      .catch(report);
+      .then((ok) => ok && !document.hidden && !dialog.open && !hasPendingWork() &&
+        !narrationFallback && lines.length && submit(false))
+      .catch(report)
+      .finally(() => { openingAuto = false; });
   });
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && job) void driveJob(job).catch(report);
