@@ -4,6 +4,16 @@ export const modes = {
   index: ['original', 'third'],
 };
 export const protocols = ['native', 'openai'];
+export const miniMaxModels = Object.freeze([
+  'speech-2.8-hd',
+  'speech-2.8-turbo',
+  'speech-2.6-hd',
+  'speech-2.6-turbo',
+  'speech-02-hd',
+  'speech-02-turbo',
+  'speech-01-hd',
+  'speech-01-turbo',
+]);
 
 export function currentProfiles(saved, defaults) {
   if (!saved || modes.index.includes(saved.index?.mode)) return saved || defaults;

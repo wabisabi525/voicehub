@@ -16,6 +16,8 @@
 4. “服务商”：固定三套连接，管理员维护，普通用户共享已配置的服务额度；不要开放给不信任的账号。三家都可选择“第三方服务”，设置完整合成 URL 和协议。切换区域、协议或 URL 不会沿用旧密钥。IndexTTS 只保留“原版兼容 / 本地”和“第三方服务”。旧的已移除模式不再外连；需要管理员重新保存连接，再重新绑定旧音色。已保存配置不代表通过合成验证。
 5. “IndexTTS 原生推理”：配置生成时长倍率、情感强度和随机情绪参考。仅 IndexTTS 原版协议使用这些字段，不影响 MiniMax、Breeze 或任意 OpenAI 兼容接口。角色语速与播放器倍速、音量是独立设置。
 
+MiniMax [国内站](https://platform.minimax.cn/docs/api-reference/speech-t2a-http)与[国际站](https://platform.minimax.io/docs/api-reference/speech-t2a-http)的同步语音 API 下拉框均提供 `speech-2.8-hd`、`speech-2.8-turbo`、`speech-2.6-hd`、`speech-2.6-turbo`、`speech-02-hd`、`speech-02-turbo`、`speech-01-hd`、`speech-01-turbo`。默认仍为 `speech-2.8-turbo`，已有配置不自动切换。第三方连接可填写该服务商的模型 ID。
+
 参考音频由原版 IndexTTS 服务管理，支持从其音色列表选择或手填文件名。VoiceHub 不负责上传参考音频、迁移原版浏览器 IndexedDB 音频库或改写聊天正文。音频缓存仍是账号隔离的 NAS 服务端缓存。
 
 ## 第三方语音 URL

@@ -36,6 +36,8 @@ const options = (obj, value) =>
   Object.entries(obj)
     .map(([id, name]) => `<option value="${esc(id)}" ${id === value ? 'selected' : ''}>${esc(name)}</option>`)
     .join('');
+const modelOptions = (id) => state.profiles[id].modelOptions ?? models[id];
+const modelLabels = (id) => Object.fromEntries(modelOptions(id).map((model) => [model, model]));
 const icon = (key) => `<i class="fa-solid fa-${key}" aria-hidden="true"></i>`;
 const button = (act, key, label, text = '') =>
   `<button type="button" data-act="${act}" title="${label}" aria-label="${label}">${icon(key)}${text ? ` ${text}` : ''}</button>`;
@@ -243,7 +245,7 @@ function render() {
       <input aria-label="音色 ID" data-field="voice" list="vh-list-${i}" placeholder="音色 ID / 文件名" value="${esc(binding.voice)}">
       <datalist id="vh-list-${i}">${available.map((v) => `<option value="${esc(v.id)}">${esc(v.name)}</option>`).join('')}</datalist></div>
       ${available.length ? `<select data-field="pick" aria-label="音色库">${options({ '': '选择音色', ...Object.fromEntries(available.map((v) => [v.id, v.name])) }, binding.voice)}</select>` : ''}
-      ${id !== 'index' && models[id].length && state.profiles[id].mode !== 'third' ? `<label>模型<select data-field="model">${options({ '': '跟随供应商', ...Object.fromEntries(models[id].map((v) => [v, v])) }, binding.model)}</select></label>` : ''}
+      ${id !== 'index' && state.profiles[id].mode !== 'third' ? `<label>模型<select data-field="model">${options({ '': '跟随供应商', ...modelLabels(id) }, binding.model)}</select></label>` : ''}
       <label>语速 <input data-field="speed" type="range" min=".7" max="1.2" step=".05" value="${esc(binding.speed)}"></label></div>`;
         })
         .join('') +
@@ -264,8 +266,7 @@ function render() {
       <label>合成 URL<input id="vh-url" type="url" autocomplete="off" maxlength="800" placeholder="${p.protocol === 'openai' ? endpoints.index : endpoints[provider]}" value="${esc(p.url)}"></label></div>`
           : ''
       }
-      <label>模型 ID<input id="vh-model" list="vh-models" value="${esc(p.model)}"></label>
-      <datalist id="vh-models">${models[provider].map((v) => `<option value="${v}"></option>`).join('')}</datalist>
+      ${providerModelFields(p)}
       <label>API Key<input type="password" autocomplete="new-password" id="vh-key" ${state.mock ? 'disabled' : ''} placeholder="${state.mock ? '模拟环境 · 无需密钥' : p.configured ? '已配置 · 留空不变' : '未配置'}"></label>
       <div class="vh-row">${button('connect', 'floppy-disk', '保存连接', '保存连接')}${state.mock ? '' : button('clear-key', 'key', '清除密钥')}</div></fieldset>
       <div class="vh-row">${button('list:' + provider, 'list', '获取音色', '获取音色')}<small>${voices[provider]?.length ?? 0} 个音色</small></div>
@@ -301,6 +302,21 @@ function render() {
         ? ''
         : `<div class="vh-row">${button('save', 'floppy-disk', '保存设置', '保存设置')}</div>`;
   sync();
+}
+function providerModelFields(p) {
+  if (provider !== 'minimax') {
+    return `<label>模型 ID<input id="vh-model" list="vh-models" value="${esc(p.model)}"></label>
+      <datalist id="vh-models">${models[provider].map((v) => `<option value="${v}"></option>`).join('')}</datalist>`;
+  }
+  const choices = modelOptions(provider);
+  const official = p.mode !== 'third';
+  const legacy = official && !choices.includes(p.model);
+  const selected = official || choices.includes(p.model) ? p.model : 'speech-2.8-turbo';
+  return `<div id="vh-official-model" ${official ? '' : 'hidden'}><label>模型 ID<select id="vh-model">
+    ${options(modelLabels(provider), selected)}
+    ${legacy ? `<option value="${esc(p.model)}" data-legacy selected>${esc(p.model)}（已保存）</option>` : ''}
+    </select></label></div>
+    <div id="vh-third-model" ${official ? 'hidden' : ''}><label>模型 ID<input id="vh-custom-model" value="${esc(p.model)}" maxlength="128"></label></div>`;
 }
 function sync() {
   for (const el of dialog.querySelectorAll('.vh-line[data-i]')) {
@@ -537,7 +553,7 @@ async function action(code) {
       url,
       protocol,
       key: $('#vh-key').value,
-      model: $('#vh-model').value,
+      model: provider === 'minimax' && mode === 'third' ? $('#vh-custom-model').value : $('#vh-model').value,
       clear: act === 'clear-key',
     });
     delete voices[provider];
@@ -690,6 +706,16 @@ dialog.onchange = async (e) => {
     if (el.id === 'vh-mode') {
       $('#vh-key').value = '';
       $('#vh-third').hidden = el.value !== 'third';
+      if (provider === 'minimax') {
+        const third = el.value === 'third';
+        $('#vh-official-model').hidden = third;
+        $('#vh-third-model').hidden = !third;
+        const legacy = $('#vh-model [data-legacy]');
+        if (legacy) {
+          legacy.disabled = !third && el.value !== state.profiles.minimax.mode;
+          if (legacy.disabled && legacy.selected) $('#vh-model').value = 'speech-2.8-turbo';
+        }
+      }
     }
     if (el.id === 'vh-protocol') {
       $('#vh-key').value = '';

@@ -3,7 +3,7 @@ import { randomUUID, randomBytes, createHash, createCipheriv, createDecipheriv }
 import { writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { providers } from './providers.mjs';
-import { modes, protocols, thirdEndpoint, currentProfiles } from './endpoints.mjs';
+import { modes, protocols, thirdEndpoint, currentProfiles, miniMaxModels } from './endpoints.mjs';
 
 process.umask(0o077);
 const mock = process.env.VOICEHUB_MODE === 'mock';
@@ -53,6 +53,7 @@ const publicConfigs = (admin) =>
       id,
       {
         ...p,
+        ...(id === 'minimax' ? { modelOptions: miniMaxModels } : {}),
         ...(admin && url ? { url } : {}),
         configured:
           !p.migrationRequired &&
@@ -205,7 +206,7 @@ function line(a, v, i, profiles) {
   const model = v.model && p.mode !== 'third' ? str(v.model) : p.model;
   if (
     model !== p.model &&
-    !(id === 'minimax' && /^speech-2\.[68]-(hd|turbo)$/.test(model)) &&
+    !(id === 'minimax' && miniMaxModels.includes(model)) &&
     !(id === 'breeze' && /^breeze-tts-2(-multilingual)?$/.test(model))
   )
     unsafe('模型不匹配');
@@ -300,13 +301,19 @@ createServer(async (req, res) => {
         }
       }
       const unchanged = prev.mode === b.mode && prev.url === target.url && prev.protocol === target.protocol;
+      const model = str(b.model);
+      if (
+        id === 'minimax' && b.mode !== 'third' && !miniMaxModels.includes(model) &&
+        !(unchanged && prev.model === model)
+      )
+        unsafe('该模型不在 MiniMax 官方同步语音 API 的可选列表中');
       const key = b.clear ? '' : b.key ? str(b.key, 512) : unchanged ? prev.key : '';
       ps[id] = {
         ...target,
         mode: b.mode,
         key,
         version: (prev.version || 0) + 1,
-        model: str(b.model),
+        model,
       };
       write('', 'profiles', ps);
       return send(publicConfigs(true));
