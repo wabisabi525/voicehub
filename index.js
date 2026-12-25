@@ -1,4 +1,4 @@
-import { demo, filters, parse, prompt, inlineMatches } from './parser.js';
+import { demo, filters, parse, parseForPlayback, prompt, inlineMatches } from './parser.js';
 import { createDirect } from './direct.js';
 import { miniMaxModels } from './direct-providers.js';
 import { discoverVoiceList } from './voice-list-discovery.js';
@@ -47,7 +47,6 @@ const modelOptions = (id) => state.profiles[id]?.modelOptions ?? models[id];
 const modelLabels = (id) => Object.fromEntries(modelOptions(id).map((model) => [model, model]));
 const providerAvailable = (id) => Object.hasOwn(state.profiles, id) &&
   (id !== 'cosyvoice' || state.direct || Array.isArray(state.profiles[id].modelOptions));
-const providerNames = () => Object.fromEntries(Object.entries(names).filter(([id]) => providerAvailable(id)));
 const useModelSelect = (id) => id === 'minimax' || id === 'cosyvoice';
 const supportsVoiceList = () => state.direct || state.thirdPartyVoiceList;
 const liveCosyVoice = () => !!state.cosyVoiceOfficialList && !state.mock &&
@@ -55,12 +54,21 @@ const liveCosyVoice = () => !!state.cosyVoiceOfficialList && !state.mock &&
 const officialCosyProfile = (id) => id === 'cosyvoice' && ['cn', 'global'].includes(state.profiles[id]?.mode);
 const savedVoices = (id) => manualVoices(prefs.manualVoices, id, state.profiles[id]?.mode);
 const availableVoices = (id) => mergeVoiceLibrary(savedVoices(id), voices[id] || []);
+function voiceControl(available, voice, manual = false) {
+  if (!available.length || manual) return `<input aria-label="音色 ID 或文件名" data-field="voice"
+    placeholder="音色 ID / 文件名" value="${esc(voice)}">${available.length ? button('voice-list', 'list', '返回音色列表') : ''}`;
+  const labels = Object.fromEntries([[voice, voice], ...available.map((entry) => [entry.id, entry.name])]);
+  delete labels[''];
+  return `<select data-field="pick" aria-label="音色">${options({ '': '选择音色', ...labels }, voice)}
+    <option value="" data-manual>手动输入 ID / 文件名…</option></select>`;
+}
 const defaultModel = (id) => id === 'minimax' ? 'speech-2.8-turbo' : models[id][0];
 const icon = (key) => `<i class="fa-solid fa-${key}" aria-hidden="true"></i>`;
 const button = (act, key, label, text = '') =>
   `<button type="button" data-act="${act}" title="${label}" aria-label="${label}">${icon(key)}${text ? ` ${text}` : ''}</button>`;
 const base = '/api/plugins/voice-hub/';
 const directPreferenceKey = 'voicehub-force-browser';
+const providerPreferenceKey = 'voicehub-provider-tab';
 const preferDirect = () => context().accountStorage.getItem(directPreferenceKey) === '1';
 let direct = null;
 let bridgeFound = false;
@@ -121,8 +129,9 @@ let state,
   source = '',
   sourceIndex = null,
   tab = 'lines',
-  provider = 'minimax',
+  provider = context().accountStorage.getItem(providerPreferenceKey) || 'minimax',
   lines = [],
+  narrationFallback = false,
   job = null,
   selected = -1,
   epoch = 0,
@@ -183,27 +192,40 @@ const map = () => {
   const s = initCard();
   return s.sets[s.current];
 };
-function resolve(line) {
+function roleModel(id, voice) {
+  if (!voice || state.profiles[id]?.mode === 'third') return '';
+  const model = availableVoices(id).find((entry) => entry.id === voice)?.model;
+  return modelOptions(id)?.includes(model) ? model :
+    officialCosyProfile(id) ? detectCosyVoiceModel(voice, modelOptions(id)) : '';
+}
+function resolve(line, scoped = false) {
   const { display: _display, ...segment } = line;
-  const v = Object.hasOwn(map(), line.speaker) ? map()[line.speaker] : null;
-  const provider = v?.provider || 'minimax';
-  const profile = state.profiles[provider];
-  const valid = providerAvailable(provider) && !profile.migrationRequired && (!v?.mode || v.mode === profile.mode);
+  let v = Object.hasOwn(map(), line.speaker) ? map()[line.speaker] : null;
+  if (scoped && v?.provider !== provider) v = null;
+  const id = v?.provider || provider;
+  const profile = state.profiles[id];
+  const valid = providerAvailable(id) && !profile.migrationRequired && (!v?.mode || v.mode === profile.mode);
+  const voice = valid ? v?.voice || '' : '';
   return {
     ...segment,
-    voice: valid ? v?.voice || '' : '',
-    provider,
+    voice,
+    provider: id,
     speed: v?.speed || 1,
-    model: profile?.mode === 'third' ? '' : v?.model || '',
-    ...(provider === 'index' && profile?.protocol !== 'openai' && {
+    model: profile?.mode === 'third' ? '' : roleModel(id, voice) || v?.model || '',
+    ...(id === 'index' && profile?.protocol !== 'openai' && {
       indexOptions: { durationFactor: prefs.durationFactor, emoAlpha: prefs.emoAlpha, useRandom: prefs.useRandom },
     }),
   };
+}
+function selectProvider(id) {
+  provider = providerAvailable(id) ? id : Object.keys(names).find(providerAvailable) || 'minimax';
+  context().accountStorage.setItem(providerPreferenceKey, provider);
 }
 async function refresh() {
   const next = await api('state');
   if (state?.profiles.cosyvoice?.version !== next.profiles.cosyvoice?.version) delete voices.cosyvoice;
   state = next;
+  if (!providerAvailable(provider)) selectProvider(provider);
   if (!dirty) {
     prefs = { ...defaults(), ...state.settings };
     audio.volume = Math.max(0, Math.min(1, Number(prefs.volume) || 0));
@@ -216,7 +238,7 @@ async function save() {
 }
 function currentRevision() {
   let h = 2166136261;
-  for (const ch of JSON.stringify([context().chatId, sourceIndex, lines.map(resolve), state.profiles]))
+  for (const ch of JSON.stringify([context().chatId, sourceIndex, lines.map((line) => resolve(line)), state.profiles]))
     h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
   return String(h >>> 0);
 }
@@ -237,7 +259,7 @@ function resetPlayer() {
     void direct.api(`jobs/${old.id}/cancel`).catch(report);
 }
 function readLines() {
-  lines = parse(source, prefs);
+  ({ lines, fallback: narrationFallback } = parseForPlayback(source, prefs));
   job =
     state.recent.find(
       (j) => j.card === card && j.revision === currentRevision() && j.lines.length === lines.length,
@@ -282,6 +304,7 @@ function render() {
     section.innerHTML =
       profile +
       `<div class="vh-row vh-actions">${button('play', 'play', '整条播放', '整条播放')}${button('prepare', 'cloud-arrow-down', '预生成', '预生成')}${button('tab:roles', 'sliders', '配置音色')}</div>
+    ${narrationFallback ? '<small>普通文本 · 旁白</small>' : ''}
     <div id="vh-lines">${
       lines
         .map(
@@ -291,31 +314,29 @@ function render() {
           ) => `<div class="vh-line" data-i="${i}"><div><b>${esc(l.speaker)}</b><small>${names[resolve(l).provider]} · ${esc(resolve(l).voice || '未绑定')}</small><p>${esc(l.text)}</p><small class="vh-status"></small></div>
       ${button('single:' + i, 'play', '单句播放')}${button('retry:' + i, 'rotate-right', '重试本句')}</div>`,
         )
-        .join('') || '<p>没有匹配的台词。可在设置中切换到听书模式。</p>'
+        .join('') || '<p>这条消息没有可朗读的文字。</p>'
     }</div>`;
   } else if (tab === 'roles') {
     const speakers = [...new Set(['旁白', ...lines.map((l) => l.speaker), ...Object.keys(map())])];
+    const id = provider;
+    const available = availableVoices(id);
     section.innerHTML =
       profile +
+      `<div class="vh-row vh-actions"><strong>${names[id]}</strong>${button('list:' + id, 'arrows-rotate', '加载音色列表')}</div>` +
       speakers
         .map((s, i) => {
-          const binding = resolve({ speaker: s }),
-            id = binding.provider;
-          const available = availableVoices(id);
-          const supported = providerAvailable(id);
-          const choices = supported ? providerNames() : { ...providerNames(), [id]: `${names[id] || id}（不可用）` };
-          return `<div class="vh-binding" data-speaker="${esc(s)}"><div class="vh-row"><strong>${esc(s)}</strong>${supported ? button('list:' + id, 'arrows-rotate', '加载音色列表') + button('listen:' + i, 'volume-high', '试听音色') : ''}</div>
-      <div class="vh-grid"><select aria-label="供应商" data-field="provider">${options(choices, id)}</select>
-      <input aria-label="音色 ID" data-field="voice" list="vh-list-${i}" placeholder="音色 ID / 文件名" value="${esc(binding.voice)}">
-      <datalist id="vh-list-${i}">${available.map((v) => `<option value="${esc(v.id)}">${esc(v.name)}</option>`).join('')}</datalist></div>
-      ${available.length ? `<select data-field="pick" aria-label="音色库">${options({ '': '选择音色', ...Object.fromEntries(available.map((v) => [v.id, v.name])) }, binding.voice)}</select>` : ''}
-      ${supported && id !== 'index' && state.profiles[id].mode !== 'third' ? `<label>模型<select data-field="model">${options({ '': '跟随供应商', ...modelLabels(id) }, binding.model)}</select></label>` : ''}
+          const binding = resolve({ speaker: s }, true);
+          const other = resolve({ speaker: s });
+          const model = roleModel(id, binding.voice);
+          return `<div class="vh-binding" data-speaker="${esc(s)}"><div class="vh-row"><strong>${esc(s)}</strong>${button('listen:' + i, 'volume-high', '试听音色')}</div>
+      ${other.provider !== id && other.voice ? `<small>已绑定 ${esc(names[other.provider])}</small>` : ''}
+      <div class="vh-role-voice">${voiceControl(available, binding.voice)}</div>
+      ${id !== 'index' && state.profiles[id].mode !== 'third' ? `<label>模型<select data-field="model" ${model ? 'disabled' : ''}>${options({ '': '跟随服务商', ...modelLabels(id) }, binding.model)}</select></label>` : ''}
       <label>语速 <input data-field="speed" type="range" min=".7" max="1.2" step=".05" value="${esc(binding.speed)}"></label></div>`;
         })
         .join('') +
       `<div class="vh-row">${button('role', 'user-plus', '添加角色', '添加角色')}${button('import', 'file-import', '预览原版映射', '导入原版')}</div>`;
   } else if (tab === 'providers') {
-    if (!providerAvailable(provider)) provider = 'minimax';
     const p = state.profiles[provider];
     section.innerHTML = `<div class="vh-row">${Object.keys(names)
       .map(
@@ -402,11 +423,15 @@ function manualVoiceListFields(id, p) {
       <label>音色列表协议<select id="vh-voice-list-format">${options({ get: 'GET · JSON', minimax: 'POST · MiniMax 兼容' }, manual ? p.voiceListFormat : 'get')}</select></label>
       </details>`;
 }
-const voiceRows = (id) => (voices[id] || []).map((v) =>
-  `<div class="vh-line"><div><b>${esc(v.name)}</b><p>${esc(v.id)}</p>${v.model ? `<small>${esc(v.model)}</small>` : ''}</div></div>`).join('');
+const voiceRows = (id) => {
+  const labels = new Map(savedVoices(id).map(({ id, name }) => [id, name]));
+  return (voices[id] || []).map((v, i) =>
+    `<div class="vh-line"><div><b>${esc(labels.get(v.id) || v.name)}</b><p>${esc(v.id)}</p>${v.model ? `<small>${esc(v.model)}</small>` : ''}</div>
+    ${button('note-voice:' + i, 'pen', '备注音色')}</div>`).join('');
+};
 const libraryRows = (id) => savedVoices(id).map((v, i) =>
   `<div class="vh-line"><div><b>${esc(v.name)}</b>${v.name === v.id ? '' : `<p>${esc(v.id)}</p>`}${v.model ? `<small>${esc(v.model)}</small>` : ''}</div>
-  ${button('forget-voice:' + i, 'trash-can', '移出我的音色')}</div>`).join('');
+  ${button('edit-voice:' + i, 'pen', '编辑音色备注')}${button('forget-voice:' + i, 'trash-can', '移出我的音色')}</div>`).join('');
 
 async function saveLibrary(id, next, message) {
   if (savingLibrary) return false;
@@ -419,6 +444,7 @@ async function saveLibrary(id, next, message) {
     if (tab === 'providers' && provider === id && state.profiles[id].mode === mode) {
       $('#vh-library-count').textContent = String(next.length);
       $('#vh-library-rows').innerHTML = libraryRows(id);
+      $('#vh-voice-rows').innerHTML = voiceRows(id);
       notice(message);
     } else if (tab === 'roles') render();
     return true;
@@ -465,15 +491,16 @@ function revealVoiceListFallback(id) {
 }
 
 function loadRoleVoices() {
-  if (liveCosyVoice() && state.profiles.cosyvoice.configured && !voices.cosyvoice)
-    loadVoices('cosyvoice').catch(report);
+  const profile = state.profiles[provider];
+  if (profile?.configured && !voices[provider] && !(profile.mode === 'third' && !profile.voiceListURL))
+    loadVoices(provider).catch(report);
 }
 
 async function loadVoices(id, afterSave = false) {
   const profile = state.profiles[id];
   const third = profile.mode === 'third' && !state.mock && supportsVoiceList();
   const officialCosy = id === 'cosyvoice' && liveCosyVoice();
-  const showStatus = () => dialog.open && (tab === 'roles' || (tab === 'providers' && provider === id));
+  const showStatus = () => dialog.open && provider === id && (tab === 'roles' || tab === 'providers');
   const saved = afterSave ? '已保存连接。' : '';
   if (third && state.admin && !profile.voiceListURL) {
     revealVoiceListFallback(id);
@@ -637,7 +664,7 @@ async function poll(turn, id) {
 }
 async function submit(play, index = -1, force = false) {
   if (busy) return;
-  if (!lines.length) throw Error('没有匹配的台词');
+  if (!lines.length) throw Error('这条消息没有可朗读的文字');
   if (
     !force &&
     job &&
@@ -666,9 +693,9 @@ async function submit(play, index = -1, force = false) {
     throw Error(`请先为「${missing.speaker}」绑定音色`);
   }
   if (state.direct) {
-    const disconnected = segments.find((v) => v && !state.profiles[v.provider].configured);
+    const disconnected = segments.find((v) => v && !state.profiles[v.provider]?.configured);
     if (disconnected) {
-      provider = disconnected.provider;
+      selectProvider(disconnected.provider);
       tab = 'providers';
       if (!dialog.open) dialog.showModal();
       render();
@@ -751,7 +778,7 @@ async function action(code) {
     return;
   }
   if (act === 'provider') {
-    provider = arg;
+    selectProvider(arg);
     render();
     return;
   }
@@ -760,6 +787,16 @@ async function action(code) {
     return;
   }
   if (act === 'query-voice') return queryOfficialVoice();
+  if (act === 'note-voice' || act === 'edit-voice') {
+    const entries = savedVoices(provider);
+    const voice = (act === 'note-voice' ? voices[provider] : entries)?.[i];
+    if (!voice) return;
+    const previous = entries.find((entry) => entry.id === voice.id);
+    const name = window.prompt('音色备注', previous?.name || '')?.trim();
+    if (!name) return;
+    await saveLibrary(provider, putManualVoice(entries, voice.id, name, voice.model || previous?.model), '已保存音色备注');
+    return;
+  }
   if (act === 'forget-voice') {
     const entries = savedVoices(provider);
     if (entries[i]) await saveLibrary(provider, entries.filter((_, j) => j !== i), '已移出我的音色');
@@ -819,7 +856,7 @@ async function action(code) {
     if (busy) return;
     if (!state.mock && !confirm('试听会调用所选服务并可能计费，继续吗？')) return;
     const speaker = dialog.querySelectorAll('.vh-binding')[i].dataset.speaker;
-    const seg = resolve({ speaker, text: '这是语音播放测试。', lang: 'ZH' });
+    const seg = resolve({ speaker, text: '这是语音播放测试。', lang: 'ZH' }, true);
     if (!seg.voice) throw Error('请填写音色 ID');
     resetPlayer();
     const turn = epoch;
@@ -870,7 +907,7 @@ async function action(code) {
   } else if (act === 'role') {
     const n = window.prompt('角色名')?.trim();
     if (!n || n in map()) return;
-    map()[n] = { provider: 'minimax', voice: '' };
+    map()[n] = { provider, voice: '' };
   } else if (act === 'import') {
     const c = context(),
       key = c.groupId ? `group_${c.groupId}` : c.characterId != null ? `char_${c.characterId}` : 'default';
@@ -918,6 +955,12 @@ function readOptions() {
 }
 function handle(e) {
   const b = e.target.closest('[data-act]');
+  if (b?.dataset.act === 'voice-list') {
+    const field = b.closest('.vh-role-voice');
+    field.innerHTML = voiceControl(availableVoices(provider), field.querySelector('input').value.trim());
+    field.querySelector('select')?.focus();
+    return;
+  }
   if (b) action(b.dataset.act).catch(report);
 }
 dialog.addEventListener('click', handle);
@@ -955,26 +998,34 @@ dialog.oninput = (e) => {
     const row = el.closest('[data-speaker]'),
       speaker = row.dataset.speaker;
     if (Object.hasOwn(Object.prototype, speaker)) return;
-    const id = row.querySelector('[data-field="provider"]').value;
+    const id = provider;
     if (!providerAvailable(id)) return;
-    const voice =
-      el.dataset.field === 'pick'
-        ? el.value
-        : el.dataset.field === 'provider'
-          ? ''
-          : row.querySelector('[data-field="voice"]').value.trim();
-    const listedModel = ['pick', 'voice'].includes(el.dataset.field) ? availableVoices(id).find((entry) => entry.id === voice)?.model ||
-      (officialCosyProfile(id) ? detectCosyVoiceModel(voice, modelOptions(id)) : '') : '';
+    if (el.dataset.field === 'pick' && el.selectedOptions[0]?.hasAttribute('data-manual')) {
+      const field = el.closest('.vh-role-voice');
+      field.innerHTML = voiceControl(availableVoices(id), resolve({ speaker }, true).voice, true);
+      field.querySelector('input').focus();
+      return;
+    }
+    const control = row.querySelector('[data-field="voice"], [data-field="pick"]');
+    const voice = control.value.trim();
+    if (!voice && map()[speaker]?.provider && map()[speaker].provider !== id) return;
+    const detectedModel = roleModel(id, voice);
+    const modelSelect = row.querySelector('[data-field="model"]');
+    const manualModel = modelSelect?.disabled ? '' : modelSelect?.value || '';
     map()[speaker] = {
       provider: id,
       mode: state.profiles[id].mode,
       voice,
       speed: Number(row.querySelector('[data-field="speed"]').value),
-      model: el.dataset.field === 'provider' ? '' : listedModel || row.querySelector('[data-field="model"]')?.value || '',
+      model: detectedModel || manualModel,
     };
     dirty = true;
     resetPlayer();
-    if (['provider', 'pick'].includes(el.dataset.field)) render();
+    if (el.dataset.field === 'pick') render();
+    if (el.dataset.field === 'voice' && modelSelect) {
+      modelSelect.disabled = !!detectedModel;
+      modelSelect.value = detectedModel || manualModel;
+    }
   }
 };
 dialog.onchange = async (e) => {
@@ -1118,7 +1169,7 @@ function start() {
       return;
     if (stream && (!stream.isFinished || stream.isStopped || stream.abortController?.signal.aborted)) return;
     open(+id, 'lines', false)
-      .then((ok) => ok && submit(false))
+      .then((ok) => ok && !narrationFallback && lines.length && submit(false))
       .catch(report);
   });
   document.addEventListener('visibilitychange', () => {

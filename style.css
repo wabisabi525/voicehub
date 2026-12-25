@@ -160,8 +160,7 @@
   color: var(--vh-accent);
   margin: 14px 0;
 }
-#vh-panel textarea,
-#vh-panel .vh-binding > select {
+#vh-panel textarea {
   width: 100%;
   margin: 8px 0;
   resize: vertical;
@@ -219,11 +218,14 @@
   padding: 12px 0;
   border-bottom: 1px solid var(--vh-edge);
 }
-#vh-panel .vh-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-  gap: 8px;
+#vh-panel .vh-role-voice {
+  display: flex;
+  gap: 6px;
   margin-top: 8px;
+}
+#vh-panel .vh-role-voice :is(input, select) {
+  flex: 1;
+  min-width: 0;
 }
 #vh-panel footer:not(:empty) {
   padding: 12px 16px;

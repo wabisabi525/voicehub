@@ -12,13 +12,19 @@ const galLine = (line) =>
   /^\[([^|\]]+)(?:\|([^\]]*))?\](?:\[([^\]\d][^\]]*)\])?(?:\[([\d.,\s-]+)\])?(?:\s*\|\s*[「"『](.+?)[」"』]|\s+(.+))$/u.exec(
     clean(line).replace(/\s+/g, ' '),
   );
-export function parse(text, opt = {}) {
+function filterText(text, opt) {
   for (const f of opt.filters ?? filters) {
     if (f.enabled === false) continue;
     const m = /^\/(.*)\/([gimsuy]*)$/.exec(f.regex);
     if (!m) throw Error('请使用 /表达式/g 格式');
     text = text.replace(new RegExp(m[1], m[2]), f.replacement ?? '');
   }
+  return text;
+}
+export function parse(text, opt = {}) {
+  return parseFiltered(filterText(text, opt), opt);
+}
+function parseFiltered(text, opt) {
   const out = [];
   function add(speaker, content, lang = 'ZH', emotion = null, expression = '', display = '') {
     const chars = Array.from(content.trim());
@@ -52,6 +58,20 @@ export function parse(text, opt = {}) {
     );
   }
   return out;
+}
+
+export function parseForPlayback(text, opt = {}) {
+  const filtered = filterText(text, opt);
+  const lines = parseFiltered(filtered, opt);
+  if (lines.length || opt.mode === 'book') return { lines, fallback: false };
+  const prose = filtered
+    .replace(/^\s*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^\s*\1[ \t]*$|(?![\s\S]))/gm, '')
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
+    .replace(/<(think|analysis|script|style|details|pre)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
+    .split(/\r?\n/).filter((line) => !/^\s*(?:@VOICE-|<|\[.+?\]\s*(?:\[|\|)|[-*_]{3,}\s*$)/i.test(line))
+    .join('\n');
+  const narrated = parseFiltered(prose, { mode: 'book' });
+  return { lines: narrated, fallback: narrated.length > 0 };
 }
 
 export function inlineMatches(text, blocks, opt) {
