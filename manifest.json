@@ -1,7 +1,7 @@
 {
   "display_name": "VoiceHub · 角色配音",
   "name": "voicehub",
-  "version": "0.8.4",
+  "version": "0.8.5",
   "author": "VoiceHub",
   "loading_order": 110,
   "requires": [],

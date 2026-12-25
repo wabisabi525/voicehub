@@ -3,6 +3,7 @@ import { createDirect } from './direct.js';
 import { miniMaxModels } from './direct-providers.js';
 import { discoverVoiceList } from './voice-list-discovery.js';
 import { detectCosyVoiceModel, manualVoices, mergeVoiceLibrary, putManualVoice, voiceIdLimit, voiceNameLimit } from './voice-library.js';
+import { createPlaybackJob, linePending, mergeBatch, remotePending, restorePlaybackJob, splitBatches } from './job-batches.js';
 const context = () => window.SillyTavern.getContext();
 const names = { minimax: 'MiniMax', breeze: 'Breeze', index: 'IndexTTS', cosyvoice: 'CosyVoice' };
 const models = {
@@ -27,6 +28,7 @@ const endpoints = {
 };
 const labels = {
   idle: '未提交',
+  waiting: '等待下一批',
   queued: '等待',
   running: '合成中',
   ready: '就绪',
@@ -140,6 +142,7 @@ let state,
   voices = {},
   busy = false,
   dirty = false;
+let preview = null;
 let savingLibrary = false;
 let queryingVoice = false;
 const voiceListFallback = new Set();
@@ -240,7 +243,7 @@ function currentRevision() {
   return String(h >>> 0);
 }
 function resetPlayer() {
-  const old = job;
+  const old = job?.active || preview;
   epoch++;
   audio.pause();
   audio.removeAttribute('src');
@@ -251,16 +254,14 @@ function resetPlayer() {
   playing = false;
   busy = false;
   job = null;
+  preview = null;
   dock.hidden = true;
-  if (direct && old?.lines.some((l) => ['queued', 'running'].includes(l.status)))
+  if (direct && old?.lines.some(remotePending))
     void direct.api(`jobs/${old.id}/cancel`).catch(report);
 }
 function readLines() {
   ({ lines, fallback: narrationFallback } = parseForPlayback(source, prefs));
-  job =
-    state.recent.find(
-      (j) => j.card === card && j.revision === currentRevision() && j.lines.length === lines.length,
-    ) || null;
+  job = restorePlaybackJob(state.recent, card, currentRevision(), lines.length);
 }
 async function open(index = null, page = 'lines', show = true) {
   const turn = ++open.turn;
@@ -284,7 +285,7 @@ async function open(index = null, page = 'lines', show = true) {
     !Object.values(state.profiles).some((p) => p.configured) ? 'providers' : page;
   render();
   if (show && tab === 'roles') loadRoleVoices();
-  if (job?.lines.some((l) => ['running', 'queued'].includes(l.status))) poll(epoch, job.id);
+  if (job) void driveJob(job).catch(report);
   return true;
 }
 open.turn = 0;
@@ -582,25 +583,25 @@ function tick() {
     return;
   }
   if (l.status !== 'ready') {
-    if (['failed', 'unknown', 'cancelled'].includes(l.status)) {
+    if (!linePending(l)) {
       playing = false;
       notice('本句未完成，可重试或跳至下一句');
       sync();
     }
     return;
   }
-  if (!prefs.progressive && job.lines.some((l) => ['running', 'queued'].includes(l.status))) return;
+  if (!prefs.progressive && job.active?.id === l.audioJob && job.active?.lines.some(remotePending)) return;
   if (
     prefs.progressive &&
     selected === 0 &&
     job.lines
       .slice(selected, Math.min(endIndex + 1, selected + prefs.buffer))
-      .some((l) => ['running', 'queued'].includes(l.status))
+      .some(linePending)
   )
     return;
-  const key = `${job.id}/${selected}`;
+  const key = `${l.audioJob}/${l.audioIndex}`;
   if (audio.dataset.current === key) return;
-  if (!setAudio(job.id, selected)) {
+  if (!setAudio(l.audioJob, l.audioIndex)) {
     playing = false;
     sync();
     return;
@@ -631,6 +632,7 @@ function jump(i, end = lines.length - 1) {
 }
 audio.onended = () => {
   if (playing) {
+    audio.dataset.current = '';
     selected++;
     sync();
     tick();
@@ -639,24 +641,67 @@ audio.onended = () => {
 audio.ontimeupdate = () => {
   if ($('#vh-time')) $('#vh-time').value = audio.duration ? (100 * audio.currentTime) / audio.duration : 0;
 };
-let pollId = 0;
-async function poll(turn, id) {
-  const ticket = ++pollId;
-  while (turn === epoch && job?.id === id) {
-    if (!job.lines.some((l) => ['running', 'queued'].includes(l.status))) return;
-    await new Promise((r) => setTimeout(r, 600));
-    if (turn !== epoch || job?.id !== id || ticket !== pollId) return;
-    let next;
-    try {
-      next = await api('jobs/' + id);
-    } catch {
-      notice('连接中断，回到页面后再查询');
-      return;
+function clearPending(target) {
+  target.batches.length = 0;
+  for (const line of target.lines) if (line.status === 'waiting') line.status = 'cancelled';
+}
+async function driveJob(target) {
+  if (target.driving) return;
+  target.driving = true;
+  const activeCard = card;
+  try {
+    while (job === target) {
+      if (!target.active) {
+        const batch = target.batches.shift();
+        if (!batch) return;
+        const { offset, segments } = batch;
+        let created;
+        try {
+          created = await api('jobs', {
+            segments, requestId: freshId(), revision: `${target.revision}:${offset}`, card: activeCard,
+          });
+        } catch (error) {
+          if (job !== target) return;
+          for (let i = 0; i < segments.length; i++) target.lines[offset + i] = { status: 'unknown', error: error.message };
+          clearPending(target);
+          sync();
+          tick();
+          throw error;
+        }
+        if (job !== target) {
+          await api(`jobs/${created.id}/cancel`, {}).catch(() => {});
+          return;
+        }
+        target.active = { id: created.id, offset, lines: created.lines };
+        mergeBatch(target, created, offset);
+        notice('');
+        sync();
+        tick();
+      }
+      const batch = target.active;
+      if (batch.lines.some(remotePending)) {
+        await new Promise((r) => setTimeout(r, 600));
+        if (job !== target) return;
+        let next;
+        try {
+          next = await api('jobs/' + batch.id);
+        } catch {
+          if (job === target) notice('连接中断，回到页面后再查询');
+          return;
+        }
+        if (job !== target) return;
+        batch.lines = next.lines;
+        mergeBatch(target, next, batch.offset);
+      }
+      if (!batch.lines.some(remotePending)) {
+        if (batch.lines.some((line) => ['failed', 'unknown', 'cancelled'].includes(line.status))) clearPending(target);
+        target.active = null;
+      }
+      sync();
+      tick();
     }
-    if (turn !== epoch || job?.id !== id || ticket !== pollId) return;
-    job = next;
-    sync();
-    tick();
+  } finally {
+    target.driving = false;
   }
 }
 async function submit(play, index = -1, force = false) {
@@ -666,15 +711,16 @@ async function submit(play, index = -1, force = false) {
     !force &&
     job &&
     (index >= 0 ? [job.lines[index]] : job.lines).every(
-      (l) => l.status === 'ready' || l.status === 'running' || l.status === 'queued',
+      (l) => l && (l.status === 'ready' || linePending(l)),
     )
   ) {
     if (play) {
       jump(Math.max(index, 0), index >= 0 ? index : lines.length - 1);
     }
+    await driveJob(job);
     return;
   }
-  if (job?.lines.some((l) => ['running', 'queued'].includes(l.status)))
+  if (job?.lines.some(linePending))
     throw Error('请等待当前任务完成，或先停止');
   if (
     !state.mock &&
@@ -682,7 +728,9 @@ async function submit(play, index = -1, force = false) {
     !confirm('重新提交可能再次计费，继续吗？')
   )
     return;
-  const segments = lines.map((l, i) => (index < 0 || index === i ? resolve(l) : null));
+  const offset = index < 0 ? 0 : index;
+  const segments = (index < 0 ? lines : lines.slice(index, index + 1)).map((line) => resolve(line));
+  if (!segments.length) return;
   const missing = segments.find((v) => v && !v.voice);
   if (missing) {
     tab = 'roles';
@@ -700,26 +748,23 @@ async function submit(play, index = -1, force = false) {
   }
   if (dirty) {
     busy = true;
+    const turn = epoch;
     await save();
+    if (turn !== epoch) return;
   }
+  const revision = currentRevision();
+  const target = job?.revision === revision ? job : createPlaybackJob(revision, lines.length);
   resetPlayer();
-  busy = true;
-  const turn = epoch;
+  target.batches = splitBatches(segments, offset, state.direct);
+  for (let i = 0; i < segments.length; i++) target.lines[offset + i] = { status: 'waiting' };
+  job = target;
   notice('正在提交…');
-  const created = await api('jobs', { segments, requestId: freshId(), revision: currentRevision(), card });
-  if (turn !== epoch) {
-    await api(`jobs/${created.id}/cancel`, {});
-    return;
-  }
-  busy = false;
-  job = created;
-  notice('');
   selected = play ? Math.max(index, 0) : -1;
   endIndex = index < 0 ? lines.length - 1 : index;
   playing = play;
   sync();
   tick();
-  await poll(turn, job.id);
+  await driveJob(target);
 }
 async function action(code) {
   const [act, arg] = code.split(':');
@@ -733,7 +778,7 @@ async function action(code) {
     return;
   }
   if (act === 'stop') {
-    const id = job?.id;
+    const id = job?.active?.id || preview?.id;
     resetPlayer();
     sync();
     if (id) await api(`jobs/${id}/cancel`, {});
@@ -865,22 +910,22 @@ async function action(code) {
         if (direct) await api(`jobs/${result.id}/cancel`, {});
         return;
       }
-      job = result;
-      const testId = job.id;
-      while (turn === epoch && ['queued', 'running'].includes(job.lines[0].status)) {
+      preview = result;
+      const testId = preview.id;
+      while (turn === epoch && remotePending(preview.lines[0])) {
         await new Promise((r) => setTimeout(r, 500));
         if (turn !== epoch) return;
         const next = await api('jobs/' + testId);
         if (turn !== epoch) return;
-        job = next;
+        preview = next;
       }
       if (epoch !== turn) return;
-      if (job.lines[0].status !== 'ready') throw Error(job.lines[0].error || '试听失败');
-      if (setAudio(job.id, 0)) playAudio();
+      if (preview.lines[0].status !== 'ready') throw Error(preview.lines[0].error || '试听失败');
+      if (setAudio(preview.id, 0)) playAudio();
     } finally {
       if (turn === epoch) {
         busy = false;
-        job = null;
+        preview = null;
       }
     }
     return;
@@ -1172,8 +1217,7 @@ function start() {
       .catch(report);
   });
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && job && job.lines.some((l) => ['queued', 'running'].includes(l.status)))
-      poll(epoch, job.id).catch(report);
+    if (!document.hidden && job) void driveJob(job).catch(report);
   });
   refresh().then(decorate).catch(report);
 }

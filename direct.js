@@ -1,6 +1,7 @@
 import { createDirectProviders, directURL, miniMaxModels } from './direct-providers.js';
 import { voiceListOptions } from './service/voice-list.mjs';
 import { cosyVoiceModels, cosyWorkspace } from './service/endpoints.mjs';
+import { directBatchLimit } from './job-batches.js';
 
 const storeKey = 'voicehub-direct-v1';
 const defaults = {
@@ -127,8 +128,8 @@ export function createDirect(accountStorage, { adapters = createDirectProviders(
   }
   function submit(data) {
     for (const job of jobs.values()) if (job.request === data.requestId) return view(job);
-    if (!Array.isArray(data.segments) || !data.segments.length || data.segments.length > 120)
-      throw Error('每次合成 1 至 120 句');
+    if (!Array.isArray(data.segments) || !data.segments.length || data.segments.length > directBatchLimit)
+      throw Error(`每次合成 1 至 ${directBatchLimit} 句`);
     if ([...jobs.values()].some(active)) throw Error('请等待当前任务完成，或先停止');
     const tasks = [];
     const lines = data.segments.map((segment, index) => {
