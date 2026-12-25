@@ -2,6 +2,7 @@ import { demo, filters, parse, prompt, inlineMatches } from './parser.js';
 import { createDirect } from './direct.js';
 import { miniMaxModels } from './direct-providers.js';
 import { discoverVoiceList } from './voice-list-discovery.js';
+import { detectCosyVoiceModel, manualVoices, mergeVoiceLibrary, putManualVoice, voiceIdLimit, voiceNameLimit } from './voice-library.js';
 const context = () => window.SillyTavern.getContext();
 const names = { minimax: 'MiniMax', breeze: 'Breeze', index: 'IndexTTS', cosyvoice: 'CosyVoice' };
 const models = {
@@ -51,6 +52,9 @@ const useModelSelect = (id) => id === 'minimax' || id === 'cosyvoice';
 const supportsVoiceList = () => state.direct || state.thirdPartyVoiceList;
 const liveCosyVoice = () => !!state.cosyVoiceOfficialList && !state.mock && !state.direct &&
   ['cn', 'global'].includes(state.profiles.cosyvoice?.mode);
+const officialCosyProfile = (id) => id === 'cosyvoice' && ['cn', 'global'].includes(state.profiles[id]?.mode);
+const savedVoices = (id) => manualVoices(prefs.manualVoices, id, state.profiles[id]?.mode);
+const availableVoices = (id) => mergeVoiceLibrary(savedVoices(id), voices[id] || []);
 const defaultModel = (id) => id === 'minimax' ? 'speech-2.8-turbo' : models[id][0];
 const icon = (key) => `<i class="fa-solid fa-${key}" aria-hidden="true"></i>`;
 const button = (act, key, label, text = '') =>
@@ -124,6 +128,8 @@ let state,
   voices = {},
   busy = false,
   dirty = false;
+let savingLibrary = false;
+let queryingVoice = false;
 const voiceListFallback = new Set();
 const pendingVoiceLists = new Map();
 const getCard = () => {
@@ -151,6 +157,7 @@ const defaults = () => ({
   emoAlpha: 0.6,
   useRandom: false,
   inline: false,
+  manualVoices: {},
   cards: {},
 });
 function initCard() {
@@ -291,7 +298,7 @@ function render() {
         .map((s, i) => {
           const binding = resolve({ speaker: s }),
             id = binding.provider;
-          const available = voices[id] || [];
+          const available = availableVoices(id);
           const supported = providerAvailable(id);
           const choices = supported ? providerNames() : { ...providerNames(), [id]: `${names[id] || id}（不可用）` };
           return `<div class="vh-binding" data-speaker="${esc(s)}"><div class="vh-row"><strong>${esc(s)}</strong>${supported ? button('list:' + id, 'arrows-rotate', '加载音色列表') + button('listen:' + i, 'volume-high', '试听音色') : ''}</div>
@@ -333,6 +340,14 @@ function render() {
       ${provider === 'cosyvoice' && state.mock ? '<p>当前为模拟环境，不连接阿里云百炼。</p>' : ''}
       ${provider === 'cosyvoice' && !state.direct && !state.mock && !state.cosyVoiceOfficialList ? '<p>更新 VoiceHub 酒馆服务端插件后可拉取百炼复刻音色。</p>' : ''}
       ${state.embedded && provider === 'index' && p.mode === 'original' && !p.configured ? '<p>未配置原版 IndexTTS 合成 URL。</p>' : ''}
+      <details id="vh-library" open><summary>我的音色 · <span id="vh-library-count">${savedVoices(provider).length}</span></summary>
+      <form id="vh-library-form">
+      <label>${provider === 'index' ? '音色 ID / 文件名' : '音色 ID'}<input name="voiceId" required maxlength="${voiceIdLimit}" autocomplete="off"></label>
+      <label>名称（可选）<input name="voiceName" maxlength="${voiceNameLimit}" autocomplete="off"></label>
+      ${officialCosyProfile(provider) ? `<label>模型<select name="voiceModel">${options({ '': '从 ID 识别 / 跟随连接', ...modelLabels(provider) }, '')}</select></label>` : ''}
+      <div class="vh-row"><button type="submit">${icon('plus')} 保存音色</button>
+      ${officialCosyProfile(provider) && state.cosyVoiceOfficialQuery ? button('query-voice', 'magnifying-glass', '向百炼查询并保存', '查询并保存') : ''}</div></form>
+      <div id="vh-library-rows">${libraryRows(provider)}</div></details>
       <div class="vh-row">${button('list:' + provider, 'list', '获取音色', '获取音色')}<small id="vh-voice-count">${voices[provider]?.length ?? 0} 个音色</small></div>
       ${p.migrationRequired ? '<p>旧接入方式已移除，请重新保存连接并绑定音色。</p>' : ''}
       <div id="vh-voice-rows">${voiceRows(provider)}</div>`;
@@ -385,7 +400,60 @@ function manualVoiceListFields(id, p) {
       </details>`;
 }
 const voiceRows = (id) => (voices[id] || []).map((v) =>
-  `<div class="vh-line"><div><b>${esc(v.name)}</b><p>${esc(v.id)}</p></div></div>`).join('');
+  `<div class="vh-line"><div><b>${esc(v.name)}</b><p>${esc(v.id)}</p>${v.model ? `<small>${esc(v.model)}</small>` : ''}</div></div>`).join('');
+const libraryRows = (id) => savedVoices(id).map((v, i) =>
+  `<div class="vh-line"><div><b>${esc(v.name)}</b>${v.name === v.id ? '' : `<p>${esc(v.id)}</p>`}${v.model ? `<small>${esc(v.model)}</small>` : ''}</div>
+  ${button('forget-voice:' + i, 'trash-can', '移出我的音色')}</div>`).join('');
+
+async function saveLibrary(id, next, message) {
+  if (savingLibrary) return false;
+  const mode = state.profiles[id].mode;
+  const manualVoices = { ...prefs.manualVoices, [`${id}:${mode}`]: next };
+  savingLibrary = true;
+  try {
+    await api('settings', { ...prefs, manualVoices });
+    prefs.manualVoices = manualVoices;
+    if (tab === 'providers' && provider === id && state.profiles[id].mode === mode) {
+      $('#vh-library-count').textContent = String(next.length);
+      $('#vh-library-rows').innerHTML = libraryRows(id);
+      notice(message);
+    } else if (tab === 'roles') render();
+    return true;
+  } finally {
+    savingLibrary = false;
+  }
+}
+
+async function queryOfficialVoice() {
+  if (queryingVoice || savingLibrary || !officialCosyProfile(provider) || !state.cosyVoiceOfficialQuery) return;
+  const owner = state.profiles.cosyvoice;
+  const form = $('#vh-library-form');
+  const fields = new FormData(form);
+  const id = fields.get('voiceId').trim();
+  const alias = fields.get('voiceName');
+  if (!id) throw Error('请填写完整的百炼音色 ID');
+  queryingVoice = true;
+  notice('正在查询百炼音色…');
+  try {
+    let voice;
+    try {
+      voice = await api('voices/cosyvoice/query', { id });
+    } catch (e) {
+      if (form.isConnected && state.profiles.cosyvoice === owner) throw e;
+      return;
+    }
+    if (!form.isConnected || state.profiles.cosyvoice !== owner) return;
+    if (voice.status !== 'OK') throw Error({
+      DEPLOYING: '百炼正在处理此音色（DEPLOYING），还不能合成',
+      UNDEPLOYED: '百炼审核未通过（UNDEPLOYED），此音色不能合成',
+      UNKNOWN: '百炼未确认此音色可用',
+    }[voice.status] || '百炼未确认此音色可用');
+    const entries = putManualVoice(savedVoices('cosyvoice'), voice.id, alias.trim() || voice.name.slice(0, voiceNameLimit), voice.model);
+    if (await saveLibrary('cosyvoice', entries, `百炼确认可用，已保存 · ${voice.model}`)) form.reset();
+  } finally {
+    queryingVoice = false;
+  }
+}
 
 function revealVoiceListFallback(id) {
   voiceListFallback.add(id);
@@ -425,7 +493,7 @@ async function loadVoices(id, afterSave = false) {
       }
       const enrolled = officialCosy ? rows.filter((voice) => voice.model).length : 0;
       notice(officialCosy ? (enrolled ? `${saved}已拉取 ${enrolled} 个百炼复刻音色` :
-        `${saved}未找到可用的百炼复刻音色，请检查业务空间、模型和审核状态。`) :
+        `${saved}未找到可用的百炼复刻音色。请核对地域、业务空间和审核状态，或按完整 ID 查询。`) :
         third && !rows.length ? `${saved}未获取到音色，请检查列表 URL 或手填音色 ID。` :
           id === 'cosyvoice' && !rows.length ? '当前模型无预置示例，请填入该模型对应的音色 ID' :
             `${saved}${names[id]} · ${rows.length} 个音色`);
@@ -688,6 +756,12 @@ async function action(code) {
     await loadVoices(arg);
     return;
   }
+  if (act === 'query-voice') return queryOfficialVoice();
+  if (act === 'forget-voice') {
+    const entries = savedVoices(provider);
+    if (entries[i]) await saveLibrary(provider, entries.filter((_, j) => j !== i), '已移出我的音色');
+    return;
+  }
   if (act === 'connect' || act === 'clear-key') {
     if (act === 'clear-key' && !confirm('清除当前供应商密钥？')) return;
     const id = provider;
@@ -845,6 +919,22 @@ function handle(e) {
 }
 dialog.addEventListener('click', handle);
 dock.addEventListener('click', handle);
+dialog.addEventListener('submit', async (e) => {
+  if (e.target.id !== 'vh-library-form') return;
+  e.preventDefault();
+  const form = e.target;
+  if (savingLibrary) return;
+  const id = provider;
+  const fields = new FormData(form);
+  const voice = fields.get('voiceId').trim();
+  const model = officialCosyProfile(id) ? detectCosyVoiceModel(voice, modelOptions(id)) || fields.get('voiceModel') : '';
+  try {
+    const entries = putManualVoice(savedVoices(id), voice, fields.get('voiceName'), model);
+    if (await saveLibrary(id, entries, '已保存到我的音色')) form.reset();
+  } catch (error) {
+    report(error);
+  }
+});
 dialog.onclose = () => {
   if ($('#vh-key')) $('#vh-key').value = '';
   sync();
@@ -870,7 +960,8 @@ dialog.oninput = (e) => {
         : el.dataset.field === 'provider'
           ? ''
           : row.querySelector('[data-field="voice"]').value.trim();
-    const listedModel = el.dataset.field === 'pick' ? voices[id]?.find((entry) => entry.id === voice)?.model : '';
+    const listedModel = ['pick', 'voice'].includes(el.dataset.field) ? availableVoices(id).find((entry) => entry.id === voice)?.model ||
+      (officialCosyProfile(id) ? detectCosyVoiceModel(voice, modelOptions(id)) : '') : '';
     map()[speaker] = {
       provider: id,
       mode: state.profiles[id].mode,

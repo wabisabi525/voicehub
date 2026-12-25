@@ -7,7 +7,7 @@ export const info = {
 };
 const paths = {
   GET: /^\/(state|voices\/(index|breeze|minimax|cosyvoice)|jobs\/[a-f0-9-]+(\/audio\/\d+)?)$/,
-  POST: /^\/(providers|settings|jobs|jobs\/[a-f0-9-]+\/cancel|cache\/clear)$/,
+  POST: /^\/(providers|settings|voices\/cosyvoice\/query|jobs|jobs\/[a-f0-9-]+\/cancel|cache\/clear)$/,
 };
 export async function init(router) {
   const token = readFileSync('/run/voicehub/token', 'utf8').trim();

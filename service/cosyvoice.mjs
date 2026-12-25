@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { cosyWorkspace } from './endpoints.mjs';
+import { cosyVoiceModels, cosyWorkspace } from './endpoints.mjs';
 
 const regions = {
   cn: ['dashscope.aliyuncs.com', 'cn-beijing'],
@@ -18,20 +18,25 @@ export function cosyVoiceURL(profile) {
   return `wss://${cosyVoiceHost(profile)}/api-ws/v1/inference`;
 }
 
+const enrollmentURL = (profile) => `https://${cosyVoiceHost(profile)}/api/v1/services/audio/tts/customization`;
+const enrollment = (input) => ({ model: 'voice-enrollment', input });
+const modelFromId = (id) => cosyVoiceModels.find((model) => id.startsWith(`${model}-`));
+const businessCode = (code) => typeof code === 'string' && /^[\w.-]{1,64}$/.test(code) ? ` ${code}` : '';
+const voiceName = (row, id, model) => typeof row.voice_name === 'string' && row.voice_name.trim()
+  ? row.voice_name.trim().slice(0, 200)
+  : id.startsWith(`${model}-`) ? id.slice(model.length + 1) || id : id;
+const enrollmentFailure = (message) => Object.assign(Error(message), { safe: true });
+
 export async function listCosyVoiceVoices(profile, requestList) {
-  const url = `https://${cosyVoiceHost(profile)}/api/v1/services/audio/tts/customization`;
+  const url = enrollmentURL(profile);
   const voices = new Map();
   const seen = new Set();
   const pageSize = 10;
   const signal = AbortSignal.timeout(15000);
-  for (let page = 0; page < 50; page++) {
-    const data = await requestList(url, {
-      model: 'voice-enrollment',
-      input: { action: 'list_voice', page_index: page, page_size: pageSize },
-    }, signal);
+  for (let page = 0; page < 100; page++) {
+    const data = await requestList(url, enrollment({ action: 'list_voice', page_index: page, page_size: pageSize }), signal);
     if (data?.code || !Array.isArray(data?.output?.voice_list)) {
-      const code = typeof data?.code === 'string' && /^[\w.-]{1,64}$/.test(data.code) ? ` ${data.code}` : '';
-      throw Object.assign(Error(`百炼音色列表请求失败${code}，请检查 API Key、地域和 Workspace ID`), { safe: true });
+      throw enrollmentFailure(`百炼音色列表请求失败${businessCode(data?.code)}，请检查 API Key、地域和 Workspace ID`);
     }
     const rows = data.output.voice_list;
     let advanced = false;
@@ -42,15 +47,24 @@ export async function listCosyVoiceVoices(profile, requestList) {
         seen.add(id);
         advanced = true;
       }
-      if (row.target_model !== profile.model || row.status !== 'OK' || voices.has(id)) continue;
-      const label = typeof row.voice_name === 'string' && row.voice_name.trim()
-        ? row.voice_name.trim().slice(0, 200)
-        : id.startsWith(`${profile.model}-`) ? id.slice(profile.model.length + 1) || id : id;
-      voices.set(id, { id, name: label, model: profile.model });
+      const model = row.target_model ?? modelFromId(id);
+      if (!cosyVoiceModels.includes(model) || row.status !== 'OK' || voices.has(id)) continue;
+      voices.set(id, { id, name: voiceName(row, id, model), model });
     }
     if (rows.length < pageSize || !advanced) break;
   }
   return [...voices.values()];
+}
+
+export async function queryCosyVoice(profile, id, request) {
+  const data = await request(enrollmentURL(profile), enrollment({ action: 'query_voice', voice_id: id }), AbortSignal.timeout(15000));
+  const row = data?.output;
+  if (data?.code || !row || typeof row.status !== 'string')
+    throw enrollmentFailure(`百炼未返回音色详情${businessCode(data?.code)}。请核对完整 ID、地域、API Key 和 Workspace ID。`);
+  const model = row.target_model ?? modelFromId(id);
+  if (!cosyVoiceModels.includes(model)) throw enrollmentFailure('此音色未绑定到 VoiceHub 支持的 CosyVoice 模型');
+  const status = ['OK', 'DEPLOYING', 'UNDEPLOYED'].includes(row.status) ? row.status : 'UNKNOWN';
+  return { id, model, status, name: voiceName(row, id, model) };
 }
 
 export function cosyVoiceSamples(profile) {

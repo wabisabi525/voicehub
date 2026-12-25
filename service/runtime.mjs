@@ -309,6 +309,7 @@ CREATE TABLE IF NOT EXISTS cache (account TEXT, hash TEXT, touched INTEGER, mime
           mock,
           thirdPartyVoiceList: true,
           cosyVoiceOfficialList: !mock,
+          cosyVoiceOfficialQuery: !mock,
           ...(embedded ? { embedded: true } : {}),
           profiles: publicConfigs(admin),
           settings: read(a, 'settings', {}),
@@ -378,6 +379,12 @@ CREATE TABLE IF NOT EXISTS cache (account TEXT, hash TEXT, touched INTEGER, mime
         };
         write('', 'profiles', ps);
         return send(publicConfigs(true));
+      }
+      if (url === '/voices/cosyvoice/query' && post) {
+        const p = configs().cosyvoice;
+        if (mock || !['cn', 'global'].includes(p.mode) || !p.key)
+          unsafe('请先保存阿里云百炼官方连接和 API Key');
+        return send(await provider.queryCosyVoice(p, str(b.id, 200)));
       }
       if (url.startsWith('/voices/') && !post) {
         const id = url.split('/')[2],

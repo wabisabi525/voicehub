@@ -71,6 +71,11 @@ if (process.argv[2] === 'verify') {
   await new Promise((resolve) => index.listen(18783, '127.0.0.1', resolve));
   try {
     assert.equal((await admin(`${prefix}/settings`, {}, false)).status, 403);
+    const voiceQuery = { id: 'cosyvoice-v3.5-plus-bailian-fixture' };
+    assert.equal((await admin(`${prefix}/voices/cosyvoice/query`, voiceQuery, false)).status, 403);
+    const unconfigured = await admin(`${prefix}/voices/cosyvoice/query`, voiceQuery);
+    assert.equal(unconfigured.status, 400);
+    assert.match((await unconfigured.json()).error, /API Key/);
     assert.deepEqual(await (await admin(`${prefix}/voices/index`)).json(), [
       { id: 'demo.wav', name: 'demo.wav' },
     ]);

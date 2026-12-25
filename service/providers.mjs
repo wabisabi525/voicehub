@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
 import { originalEndpoint, thirdEndpoint } from './endpoints.mjs';
-import { cosyVoiceSamples, listCosyVoiceVoices, synthesiseCosyVoice } from './cosyvoice.mjs';
+import { cosyVoiceSamples, listCosyVoiceVoices, queryCosyVoice, synthesiseCosyVoice } from './cosyvoice.mjs';
 import { parseVoiceList, voiceListOptions } from './voice-list.mjs';
 
 const mini = (region) => (region === 'cn' ? 'https://api.minimax.cn' : 'https://api.minimax.io');
@@ -62,7 +62,7 @@ export function payload(line) {
 }
 
 export function providers({ mock, endpoint, allowedOrigins = [], request = fetch, fixtures = '/fixtures', openSocket }) {
-  async function call(url, key, body, kind = 'bearer', signal, voiceList = false) {
+  async function call(url, key, body, kind = 'bearer', signal, voiceList = false, includeBusinessCode = false) {
     if (mock) failure('模拟环境禁止外连');
     const headers = { 'content-type': 'application/json' };
     if (key) {
@@ -76,7 +76,7 @@ export function providers({ mock, endpoint, allowedOrigins = [], request = fetch
       body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.any([AbortSignal.timeout(60000), ...(signal ? [signal] : [])]),
     });
-    if (!response.ok)
+    if (!response.ok && !includeBusinessCode)
       failure(
         '服务商 HTTP ' +
           response.status +
@@ -98,10 +98,17 @@ export function providers({ mock, endpoint, allowedOrigins = [], request = fetch
       if (kind === 'wav' && result.type !== 'audio/wav') failure('接口未返回 WAV 音频');
       return result;
     }
-    const data = JSON.parse(buf.toString());
+    let data;
+    try {
+      data = JSON.parse(buf.toString());
+    } catch (error) {
+      if (response.ok) throw error;
+    }
+    if (!response.ok) return { code: data?.code || `HTTP-${response.status}` };
     if (data.base_resp?.status_code) failure('服务商业务错误 ' + Number(data.base_resp.status_code));
     return data;
   }
+  const callEnrollment = (p, url, body, signal) => call(url, p.key, body, 'bearer', signal, true, true);
   function indexURL() {
     if (!endpoint) failure('未设置服务端 IndexTTS URL');
     return originalEndpoint(endpoint);
@@ -121,7 +128,7 @@ export function providers({ mock, endpoint, allowedOrigins = [], request = fetch
         voiceListFormat === 'minimax' ? { voice_type: 'all' } : undefined, kind, undefined, true));
     }
     if (id === 'cosyvoice') {
-      const enrolled = await listCosyVoiceVoices(p, (url, body, signal) => call(url, p.key, body, 'bearer', signal, true));
+      const enrolled = await listCosyVoiceVoices(p, (...args) => callEnrollment(p, ...args));
       const ids = new Set(enrolled.map(({ id }) => id));
       return [...enrolled, ...cosyVoiceSamples(p).filter(({ id }) => !ids.has(id))];
     }
@@ -177,5 +184,5 @@ export function providers({ mock, endpoint, allowedOrigins = [], request = fetch
     }
     return call(custom || indexURL(), p.key, body, 'wav', signal);
   }
-  return { list, synth };
+  return { list, synth, queryCosyVoice: (p, id) => queryCosyVoice(p, id, (...args) => callEnrollment(p, ...args)) };
 }
