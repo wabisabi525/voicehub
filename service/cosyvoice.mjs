@@ -7,12 +7,50 @@ const regions = {
 };
 const audioLimit = 24 * 1024 ** 2;
 
-export function cosyVoiceURL(profile) {
+function cosyVoiceHost(profile) {
   if (!Object.hasOwn(regions, profile.mode)) throw Error('未设置受支持的 CosyVoice 接入方式');
   const [shared, zone] = regions[profile.mode];
   const workspace = cosyWorkspace(profile.workspace);
-  const host = workspace ? `${workspace}.${zone}.maas.aliyuncs.com` : shared;
-  return `wss://${host}/api-ws/v1/inference`;
+  return workspace ? `${workspace}.${zone}.maas.aliyuncs.com` : shared;
+}
+
+export function cosyVoiceURL(profile) {
+  return `wss://${cosyVoiceHost(profile)}/api-ws/v1/inference`;
+}
+
+export async function listCosyVoiceVoices(profile, requestList) {
+  const url = `https://${cosyVoiceHost(profile)}/api/v1/services/audio/tts/customization`;
+  const voices = new Map();
+  const seen = new Set();
+  const pageSize = 10;
+  const signal = AbortSignal.timeout(15000);
+  for (let page = 0; page < 50; page++) {
+    const data = await requestList(url, {
+      model: 'voice-enrollment',
+      input: { action: 'list_voice', page_index: page, page_size: pageSize },
+    }, signal);
+    if (data?.code || !Array.isArray(data?.output?.voice_list)) {
+      const code = typeof data?.code === 'string' && /^[\w.-]{1,64}$/.test(data.code) ? ` ${data.code}` : '';
+      throw Object.assign(Error(`百炼音色列表请求失败${code}，请检查 API Key、地域和 Workspace ID`), { safe: true });
+    }
+    const rows = data.output.voice_list;
+    let advanced = false;
+    for (const row of rows) {
+      const id = row?.voice_id;
+      if (typeof id !== 'string' || !id.trim() || id.length > 200) continue;
+      if (!seen.has(id)) {
+        seen.add(id);
+        advanced = true;
+      }
+      if (row.target_model !== profile.model || row.status !== 'OK' || voices.has(id)) continue;
+      const label = typeof row.voice_name === 'string' && row.voice_name.trim()
+        ? row.voice_name.trim().slice(0, 200)
+        : id.startsWith(`${profile.model}-`) ? id.slice(profile.model.length + 1) || id : id;
+      voices.set(id, { id, name: label, model: profile.model });
+    }
+    if (rows.length < pageSize || !advanced) break;
+  }
+  return [...voices.values()];
 }
 
 export function cosyVoiceSamples(profile) {

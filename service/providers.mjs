@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
 import { originalEndpoint, thirdEndpoint } from './endpoints.mjs';
-import { cosyVoiceSamples, synthesiseCosyVoice } from './cosyvoice.mjs';
+import { cosyVoiceSamples, listCosyVoiceVoices, synthesiseCosyVoice } from './cosyvoice.mjs';
 import { parseVoiceList, voiceListOptions } from './voice-list.mjs';
 
 const mini = (region) => (region === 'cn' ? 'https://api.minimax.cn' : 'https://api.minimax.io');
@@ -120,7 +120,11 @@ export function providers({ mock, endpoint, allowedOrigins = [], request = fetch
       return parseVoiceList(await call(voiceListURL, p.key,
         voiceListFormat === 'minimax' ? { voice_type: 'all' } : undefined, kind, undefined, true));
     }
-    if (id === 'cosyvoice') return cosyVoiceSamples(p);
+    if (id === 'cosyvoice') {
+      const enrolled = await listCosyVoiceVoices(p, (url, body, signal) => call(url, p.key, body, 'bearer', signal, true));
+      const ids = new Set(enrolled.map(({ id }) => id));
+      return [...enrolled, ...cosyVoiceSamples(p).filter(({ id }) => !ids.has(id))];
+    }
     let rows;
     if (id === 'minimax') {
       const d = await call(mini(p.mode) + '/v1/get_voice', p.key, { voice_type: 'all' });

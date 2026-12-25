@@ -6,7 +6,7 @@ import { setTimeout } from 'node:timers/promises';
 import { test } from 'node:test';
 import { createDirect } from '../direct.js';
 import { createDirectProviders } from '../direct-providers.js';
-import { cosyVoiceSamples, cosyVoiceURL, synthesiseCosyVoice } from '../service/cosyvoice.mjs';
+import { cosyVoiceSamples, cosyVoiceURL, listCosyVoiceVoices, synthesiseCosyVoice } from '../service/cosyvoice.mjs';
 import { createVoiceHub } from '../service/runtime.mjs';
 import { wav } from './wav.mjs';
 
@@ -15,6 +15,8 @@ const line = {
   provider: 'cosyvoice', model: 'cosyvoice-v3.5-plus', text: 'Hello', voice: 'voice-id',
   expression: 'Calm', speed: 1.1, speaker: 'Narrator',
 };
+const clonedId = `${line.model}-fixture-ab0123`;
+const voiceRow = (voice_id, target_model = line.model, status = 'OK') => ({ voice_id, target_model, status });
 
 class FixtureSocket extends EventTarget {
   readyState = 0;
@@ -93,6 +95,7 @@ test('official WebSocket routes, authentication, sequencing, rejection, cancella
 test('runtime saves CosyVoice separately and rotates credentials on workspace changes', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'vh-cosy-'));
   const calls = [];
+  const listCalls = [];
   const hub = createVoiceHub({
     directory,
     embedded: true,
@@ -100,12 +103,26 @@ test('runtime saves CosyVoice separately and rotates credentials on workspace ch
       calls.push(url);
       return new FixtureSocket();
     },
+    request: async (url, options) => {
+      assert.equal(url, 'https://llm-first.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/customization');
+      assert.equal(options.headers.authorization, `Bearer ${key}`);
+      assert.equal(options.method, 'POST');
+      assert.equal(options.redirect, 'error');
+      listCalls.push(JSON.parse(options.body));
+      return Response.json({ output: { voice_list: [
+        voiceRow(clonedId),
+        voiceRow('other-model', 'cosyvoice-v3.5-flash'),
+        voiceRow('not-ready', line.model, 'UNDEPLOYED'),
+      ] } });
+    },
   });
   const req = (url, body, admin = true) => hub.dispatch({
     url, method: body ? 'POST' : 'GET', body, account: 'cosy-test', admin,
   });
   try {
-    const original = (await req('/state')).value.profiles;
+    const { profiles: original, cosyVoiceOfficialList } = (await req('/state')).value;
+    assert.equal(cosyVoiceOfficialList, true);
+    assert.equal((await req('/voices/cosyvoice')).status, 400);
     const port = { id: 'cosyvoice', mode: 'cn', model: line.model, key, workspace: 'llm-first' };
     assert.equal((await req('/providers', port, false)).status, 403);
     assert.equal((await req('/providers', { ...port, workspace: 'bad.example' })).status, 400);
@@ -116,7 +133,15 @@ test('runtime saves CosyVoice separately and rotates credentials on workspace ch
     assert.equal(state.cosyvoice.workspace, 'llm-first');
     assert.equal(JSON.stringify(state).includes(key), false);
     for (const id of ['breeze', 'minimax', 'index']) assert.deepEqual(state[id], original[id]);
-    const job = await req('/jobs', { requestId: 'cosy', card: 'test', revision: 'one', segments: [line] });
+    const list = await req('/voices/cosyvoice', undefined, false);
+    assert.equal(list.status, 200);
+    assert.deepEqual(list.value, [{ id: clonedId, name: 'fixture-ab0123', model: line.model }]);
+    assert.deepEqual(listCalls, [
+      { model: 'voice-enrollment', input: { action: 'list_voice', page_index: 0, page_size: 10 } },
+    ]);
+    const [voice] = list.value;
+    const job = await req('/jobs', { requestId: 'cosy', card: 'test', revision: 'one',
+      segments: [{ ...line, voice: voice.id, model: voice.model }] });
     assert.equal(job.status, 202);
     const path = `/jobs/${job.value.id}/audio/0`;
     for (let i = 0; i < 50; i++) {
@@ -131,10 +156,31 @@ test('runtime saves CosyVoice separately and rotates credentials on workspace ch
     assert.match(calls[0], /llm-first\.cn-beijing/);
     const rotated = await req('/providers', { ...port, workspace: 'llm-second', key: undefined });
     assert.equal(rotated.value.cosyvoice.keyPresent, false);
+    assert.equal((await req('/voices/cosyvoice')).status, 400);
+    assert.equal(listCalls.length, 1);
   } finally {
     await hub.close();
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test('CosyVoice scans past other models and filters duplicate or unusable voices', async () => {
+  const requests = [];
+  const profile = { mode: 'global', model: line.model };
+  const result = await listCosyVoiceVoices(profile, async (url, body, signal) => {
+    assert.equal(url, 'https://dashscope-intl.aliyuncs.com/api/v1/services/audio/tts/customization');
+    assert.ok(signal instanceof AbortSignal);
+    const { page_index, page_size } = body.input;
+    requests.push(page_index);
+    return { output: { voice_list: page_index === 0
+      ? Array.from({ length: page_size }, (_, i) => voiceRow(`other-${i}`, 'cosyvoice-v2'))
+      : [voiceRow(clonedId), voiceRow(clonedId), voiceRow('bad', line.model, 'FAILED')] } };
+  });
+  assert.deepEqual(requests, [0, 1]);
+  assert.deepEqual(result, [{ id: clonedId, name: 'fixture-ab0123', model: line.model }]);
+  assert.deepEqual(await listCosyVoiceVoices(profile, async () => ({ output: { voice_list: [] } })), []);
+  await assert.rejects(listCosyVoiceVoices(profile, async () => ({ code: 'InvalidApiKey', message: key })),
+    (error) => /InvalidApiKey/.test(error.message) && !error.message.includes(key));
 });
 
 test('browser direct CosyVoice accepts a key on HTTP without persisting it or relaxing endpoint checks', async () => {

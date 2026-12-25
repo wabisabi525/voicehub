@@ -16,7 +16,7 @@ const modes = {
   minimax: { cn: '官方 · 国内站', global: '官方 · 国际站', third: '第三方服务' },
   breeze: { cloud: '官方云端', third: '第三方服务' },
   index: { original: '原版兼容 / 本地', third: '第三方服务' },
-  cosyvoice: { cn: '阿里云 · 北京', global: '阿里云 · 新加坡', third: 'OpenAI 兼容 / 自建' },
+  cosyvoice: { cn: '阿里云百炼官方 · 北京', global: '阿里云百炼官方 · 新加坡', third: 'OpenAI 兼容 / 自建' },
 };
 const endpoints = {
   minimax: 'https://tts.example.test/v1/t2a_v2',
@@ -49,6 +49,8 @@ const providerAvailable = (id) => Object.hasOwn(state.profiles, id) &&
 const providerNames = () => Object.fromEntries(Object.entries(names).filter(([id]) => providerAvailable(id)));
 const useModelSelect = (id) => id === 'minimax' || id === 'cosyvoice';
 const supportsVoiceList = () => state.direct || state.thirdPartyVoiceList;
+const liveCosyVoice = () => !!state.cosyVoiceOfficialList && !state.mock && !state.direct &&
+  ['cn', 'global'].includes(state.profiles.cosyvoice?.mode);
 const defaultModel = (id) => id === 'minimax' ? 'speech-2.8-turbo' : models[id][0];
 const icon = (key) => `<i class="fa-solid fa-${key}" aria-hidden="true"></i>`;
 const button = (act, key, label, text = '') =>
@@ -190,6 +192,7 @@ function resolve(line) {
 }
 async function refresh() {
   const next = await api('state');
+  if (state?.profiles.cosyvoice?.version !== next.profiles.cosyvoice?.version) delete voices.cosyvoice;
   state = next;
   if (!dirty) {
     prefs = { ...defaults(), ...state.settings };
@@ -251,6 +254,7 @@ async function open(index = null, page = 'lines', show = true) {
   tab = show && index === null && page === 'lines' && state.direct &&
     !Object.values(state.profiles).some((p) => p.configured) ? 'providers' : page;
   render();
+  if (show && tab === 'roles') loadRoleVoices();
   if (job?.lines.some((l) => ['running', 'queued'].includes(l.status))) poll(epoch, job.id);
   return true;
 }
@@ -308,7 +312,7 @@ function render() {
         (id) => `<button class="${provider === id ? 'active' : ''}" data-act="provider:${id}" ${providerAvailable(id) ? '' : 'disabled title="请更新 VoiceHub 酒馆服务端"'}>${names[id]}</button>`,
       )
       .join('')}</div>
-      <fieldset ${!state.admin ? 'disabled' : ''}><label>接入方式<select id="vh-mode">${options(state.direct && provider === 'cosyvoice' ? { third: modes.cosyvoice.third } : modes[provider], p.mode)}</select></label>
+      <fieldset ${!state.admin ? 'disabled' : ''}><label>接入方式<select id="vh-mode">${providerModes(provider, p.mode)}</select></label>
       ${
         state.admin
           ? `<div id="vh-third" ${p.mode === 'third' ? '' : 'hidden'}>
@@ -325,6 +329,9 @@ function render() {
       ${state.admin && !state.mock && location.protocol === 'http:' && !globalThis.isSecureContext ? '<p>当前酒馆页面未加密。仅在可信内网配置密钥，公网请使用 HTTPS。</p>' : ''}
       <div class="vh-row">${button('connect', 'floppy-disk', '保存连接', '保存连接')}${state.mock ? '' : button('clear-key', 'key', '清除密钥')}</div></fieldset>
       ${state.direct && provider === 'breeze' && p.mode === 'cloud' ? '<p>Breeze 官方接口需要 VoiceHub 酒馆服务端插件，或改用支持 CORS 的第三方接口。</p>' : ''}
+      ${provider === 'cosyvoice' && state.direct ? '<p>阿里云百炼官方接入需加载 VoiceHub 酒馆服务端插件；浏览器直连仅支持兼容接口。</p>' : ''}
+      ${provider === 'cosyvoice' && state.mock ? '<p>当前为模拟环境，不连接阿里云百炼。</p>' : ''}
+      ${provider === 'cosyvoice' && !state.direct && !state.mock && !state.cosyVoiceOfficialList ? '<p>更新 VoiceHub 酒馆服务端插件后可拉取百炼复刻音色。</p>' : ''}
       ${state.embedded && provider === 'index' && p.mode === 'original' && !p.configured ? '<p>未配置原版 IndexTTS 合成 URL。</p>' : ''}
       <div class="vh-row">${button('list:' + provider, 'list', '获取音色', '获取音色')}<small id="vh-voice-count">${voices[provider]?.length ?? 0} 个音色</small></div>
       ${p.migrationRequired ? '<p>旧接入方式已移除，请重新保存连接并绑定音色。</p>' : ''}
@@ -360,6 +367,13 @@ function render() {
         : `<div class="vh-row">${button('save', 'floppy-disk', '保存设置', '保存设置')}</div>`;
   sync();
 }
+function providerModes(id, selected) {
+  if (id !== 'cosyvoice' || !state.direct) return options(modes[id], selected);
+  return `<option value="third" selected>${modes[id].third}</option>
+    <option value="cn" disabled>${modes[id].cn}</option>
+    <option value="global" disabled>${modes[id].global}</option>`;
+}
+
 function manualVoiceListFields(id, p) {
   const auto = discoverVoiceList(id, p.protocol, p.url);
   const manual = p.voiceListURL &&
@@ -379,9 +393,15 @@ function revealVoiceListFallback(id) {
   if (tab === 'providers' && provider === id && manual) manual.open = true;
 }
 
+function loadRoleVoices() {
+  if (liveCosyVoice() && state.profiles.cosyvoice.configured && !voices.cosyvoice)
+    loadVoices('cosyvoice').catch(report);
+}
+
 async function loadVoices(id, afterSave = false) {
   const profile = state.profiles[id];
   const third = profile.mode === 'third' && !state.mock && supportsVoiceList();
+  const officialCosy = id === 'cosyvoice' && liveCosyVoice();
   const showStatus = () => dialog.open && (tab === 'roles' || (tab === 'providers' && provider === id));
   const saved = afterSave ? '已保存连接。' : '';
   if (third && state.admin && !profile.voiceListURL) {
@@ -403,12 +423,19 @@ async function loadVoices(id, afterSave = false) {
         $('#vh-voice-count').textContent = `${rows.length} 个音色`;
         $('#vh-voice-rows').innerHTML = voiceRows(id);
       }
-      notice(third && !rows.length ? `${saved}未获取到音色，请检查列表 URL 或手填音色 ID。` :
-        id === 'cosyvoice' && !rows.length ? '当前模型无预置示例，请填入该模型对应的音色 ID' :
-          `${saved}${names[id]} · ${rows.length} 个音色`);
+      const enrolled = officialCosy ? rows.filter((voice) => voice.model).length : 0;
+      notice(officialCosy ? (enrolled ? `${saved}已拉取 ${enrolled} 个百炼复刻音色` :
+        `${saved}未找到可用的百炼复刻音色，请检查业务空间、模型和审核状态。`) :
+        third && !rows.length ? `${saved}未获取到音色，请检查列表 URL 或手填音色 ID。` :
+          id === 'cosyvoice' && !rows.length ? '当前模型无预置示例，请填入该模型对应的音色 ID' :
+            `${saved}${names[id]} · ${rows.length} 个音色`);
     }
   } catch (error) {
     if (state.profiles[id] !== profile) return;
+    if (officialCosy) {
+      if (showStatus()) notice(`${saved}百炼音色拉取失败：${error.message}`);
+      return;
+    }
     if (!third) throw error;
     revealVoiceListFallback(id);
     if (showStatus()) notice(`${saved}拉取音色失败：${error.message}。请检查列表 URL 或手填音色 ID。`);
@@ -649,6 +676,7 @@ async function action(code) {
     }
     tab = arg;
     render();
+    if (tab === 'roles') loadRoleVoices();
     return;
   }
   if (act === 'provider') {
@@ -696,7 +724,8 @@ async function action(code) {
     voiceListFallback.delete(id);
     resetPlayer();
     render();
-    if (act === 'connect' && mode === 'third' && supportsVoiceList() && !state.mock)
+    if (act === 'connect' && ((mode === 'third' && supportsVoiceList() && !state.mock) ||
+        (id === 'cosyvoice' && liveCosyVoice() && state.profiles[id].configured)))
       await loadVoices(id, true);
     else notice(state.mock ? '模拟配置已保存' : '已保存连接，尚未试听');
     return;
@@ -841,12 +870,13 @@ dialog.oninput = (e) => {
         : el.dataset.field === 'provider'
           ? ''
           : row.querySelector('[data-field="voice"]').value.trim();
+    const listedModel = el.dataset.field === 'pick' ? voices[id]?.find((entry) => entry.id === voice)?.model : '';
     map()[speaker] = {
       provider: id,
       mode: state.profiles[id].mode,
       voice,
       speed: Number(row.querySelector('[data-field="speed"]').value),
-      model: el.dataset.field === 'provider' ? '' : row.querySelector('[data-field="model"]')?.value || '',
+      model: el.dataset.field === 'provider' ? '' : listedModel || row.querySelector('[data-field="model"]')?.value || '',
     };
     dirty = true;
     resetPlayer();

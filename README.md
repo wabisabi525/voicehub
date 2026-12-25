@@ -1,4 +1,4 @@
-# VoiceHub 0.7.1
+# VoiceHub 0.8.0
 
 ## Git URL 安装
 
@@ -17,7 +17,8 @@
 
 ### CosyVoice
 
-- **阿里云百炼官方**：升级并加载 VoiceHub 的酒馆服务端插件，选「阿里云 · 北京」或「阿里云 · 新加坡」，填写该区域 API Key。使用工作空间专属域名时填写 Workspace ID，不填则使用区域共享域名。模型列表包含 `cosyvoice-v3-flash`、`cosyvoice-v3-plus`、`cosyvoice-v3.5-flash`、`cosyvoice-v3.5-plus` 和 `cosyvoice-v2`；可用性以区域和账号为准。先用 `cosyvoice-v3-flash` 和 `longanyang` 试听。v3.5 需填同模型的克隆或设计音色 ID，不提供系统音色。可用 ID 见 [官方音色列表](https://www.alibabacloud.com/help/en/model-studio/cosyvoice-voice-list)。
+- **阿里云百炼官方**：加载 v0.8.0 酒馆服务端插件并更新 Git 扩展。在「服务商 → CosyVoice」选「阿里云百炼官方 · 北京」或「阿里云百炼官方 · 新加坡」。使用 `cosyvoice-v3.5-plus` 时选北京。填写该地域的 API Key 和创建音色时的 Workspace ID，不填 Workspace ID 时使用区域共享域名。点「保存连接」，VoiceHub 通过百炼 [音色列表 API](https://www.alibabacloud.com/help/zh/model-studio/voice-clone-design-http-api) 拉取与所选模型匹配、状态为 `OK` 的音色。去「角色」把供应商选为 CosyVoice，从「音色库」选音色并保存。列表可用「获取音色」重新拉取；不需要上传参考录音或手填 ID。v3.5 没有系统音色。
+- **找不到官方入口？** 面板标题如果是「浏览器直连」，百炼官方条目不可选，需加载酒馆服务端插件；`18081` 的模拟实验室也不会连接真实百炼。只更新 Git 网页扩展不会更新服务端文件。
 - **自建 / 第三方**：选「OpenAI 兼容 / 自建」，填完整 `/v1/audio/speech` 风格 URL 和模型 ID，端点需返回 WAV。浏览器直连需 HTTPS 和 CORS；服务端模式需先登记 HTTPS 来源。开源 CosyVoice 原始 FastAPI 示例的 `/inference_sft` 和参考音频上传不是该协议，请使用兼容网关或现成的兼容服务。VoiceHub 不运行或训练模型。
 
 Breeze 官方接口当前不允许浏览器跨域请求；需安装下方服务端插件，或选支持 CORS 的第三方兼容接口。浏览器直连时，第三方和自建服务需允许酒馆页面的 Origin、相应方法和鉴权头。公网、手机或 HTTPS 酒馆请使用手机可访问的 HTTPS 服务地址；`127.0.0.1` 指正在打开网页的那台设备，不是 NAS。
@@ -29,8 +30,8 @@ Breeze 官方接口当前不允许浏览器跨域请求；需安装下方服务�
 以下以 SillyTavern 1.18.0 为基准。服务端插件使用同源 `/api/plugins/voice-hub`，复用酒馆登录与 CSRF，不监听新端口、不安装 npm 依赖，也不启动额外容器。**Git URL 只安装网页扩展**；服务端文件需由 NAS 管理员安装一次。网页扩展的 Git 更新不会自动执行服务端代码。
 
 1. 先备份酒馆配置和数据。确认 NAS 原 Compose 已持久挂载 `config`、`data` 和 `plugins`；都有挂载时不用编辑 Compose。安装前审核 `plugins` 内的其他代码，因为酒馆的服务端开关会一起启用这些插件。旧独立桥接使用同一插件 ID，迁移前须先停用旧桥接。
-2. 下载 GitHub Releases 的 `VoiceHub-0.7.0-server-plugin.zip`，解压到宿主现有 `plugins` 挂载源。也可用同版本仓库，把 `service/index.mjs`、`service/runtime.mjs`、`service/providers.mjs`、`service/endpoints.mjs`、`service/cosyvoice.mjs`、`service/voice-list.mjs` 复制到 `plugins/voice-hub`。目录最终是 `plugins/voice-hub/index.mjs`。不要把整个仓库、前端 `index.js` 或旧 `bridge/index.mjs` 放进此目录。
-3. Breeze 和 MiniMax 官方 API 无需登记 URL。若使用原版 IndexTTS 或第三方服务，按下面的例子设置酒馆 `data` 挂载源下的 `_voicehub/config.json`；不存在该文件时仅启用官方云端目标。先确认酒馆容器的进程可读写 `_voicehub`，不要把这个目录暴露为网页资源：
+2. 下载 GitHub Releases 的 `VoiceHub-0.8.0-server-plugin.zip`，解压到宿主现有 `plugins` 挂载源。也可用同版本仓库，把 `service/index.mjs`、`service/runtime.mjs`、`service/providers.mjs`、`service/endpoints.mjs`、`service/cosyvoice.mjs`、`service/voice-list.mjs` 复制到 `plugins/voice-hub`。目录最终是 `plugins/voice-hub/index.mjs`。不要把整个仓库、前端 `index.js` 或旧 `bridge/index.mjs` 放进此目录。
+3. Breeze、MiniMax 和 CosyVoice 官方 API 无需登记 URL。若使用原版 IndexTTS 或第三方服务，按下面的例子设置酒馆 `data` 挂载源下的 `_voicehub/config.json`；不存在该文件时仅启用官方云端目标。先确认酒馆容器的进程可读写 `_voicehub`，不要把这个目录暴露为网页资源：
 
 ```json
 {

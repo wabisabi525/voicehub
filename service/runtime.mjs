@@ -308,6 +308,7 @@ CREATE TABLE IF NOT EXISTS cache (account TEXT, hash TEXT, touched INTEGER, mime
           admin,
           mock,
           thirdPartyVoiceList: true,
+          cosyVoiceOfficialList: !mock,
           ...(embedded ? { embedded: true } : {}),
           profiles: publicConfigs(admin),
           settings: read(a, 'settings', {}),
