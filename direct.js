@@ -1,4 +1,5 @@
 import { createDirectProviders, directURL, miniMaxModels } from './direct-providers.js';
+import { voiceListOptions } from './service/voice-list.mjs';
 
 const storeKey = 'voicehub-direct-v1';
 const defaults = {
@@ -26,8 +27,8 @@ export function createDirect(accountStorage, { adapters = createDirectProviders(
   for (const id of Object.keys(profiles)) {
     const p = saved.profiles?.[id];
     if (p && modes[id].includes(p.mode) && (id !== 'cosyvoice' || p.protocol === 'openai')) {
-      const { mode, model, url, protocol, version } = p;
-      profiles[id] = { mode, model, url, protocol, version };
+      const { mode, model, url, protocol, version, voiceListURL, voiceListFormat } = p;
+      profiles[id] = { mode, model, url, protocol, version, voiceListURL, voiceListFormat };
     }
   }
   const keys = new Map();
@@ -82,6 +83,7 @@ export function createDirect(accountStorage, { adapters = createDirectProviders(
     if (mode === 'third' && (!['native', 'openai'].includes(protocol) || (id === 'cosyvoice' && protocol !== 'openai')))
       throw Error('不支持该协议');
     const url = usesURL(mode) ? directURL(data.url, id, mode, protocol, pageProtocol) : undefined;
+    const voiceList = mode === 'third' ? voiceListOptions(data.voiceListURL, data.voiceListFormat, url) : {};
     const prev = profiles[id];
     const sameTarget = prev.mode === mode && prev.url === url && prev.protocol === protocol;
     const entered = data.key?.trim();
@@ -89,7 +91,7 @@ export function createDirect(accountStorage, { adapters = createDirectProviders(
     if (!sameTarget || data.clear) keys.delete(id);
     if (entered && !data.clear) keys.set(id, entered);
     for (const job of jobs.values()) if (active(job) && job.lines.some((l) => l.provider === id)) cancel(job);
-    profiles[id] = { mode, model, url, protocol, version: (prev.version || 0) + 1 };
+    profiles[id] = { mode, model, url, protocol, ...voiceList, version: (prev.version || 0) + 1 };
     persist();
     return viewProfiles();
   }

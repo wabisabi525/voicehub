@@ -1,3 +1,5 @@
+import { parseVoiceList, voiceListOptions } from './service/voice-list.mjs';
+
 export const miniMaxModels = Object.freeze([
   'speech-2.8-hd', 'speech-2.8-turbo', 'speech-2.6-hd', 'speech-2.6-turbo',
   'speech-02-hd', 'speech-02-turbo', 'speech-01-hd', 'speech-01-turbo',
@@ -84,7 +86,13 @@ export function createDirectProviders({ request = fetch } = {}) {
   }
 
   async function list(id, p, key) {
-    if (p.mode === 'third') throw Error('第三方模式请手动填写供应商的音色 ID');
+    if (p.mode === 'third') {
+      const { voiceListURL, voiceListFormat } = voiceListOptions(p.voiceListURL, p.voiceListFormat, p.url);
+      if (!voiceListURL) throw Error('请先保存第三方音色列表 URL，或手动填写音色 ID');
+      const kind = id === 'breeze' && p.protocol === 'native' ? 'breeze' : 'json';
+      return parseVoiceList(await call(voiceListURL, key,
+        voiceListFormat === 'minimax' ? { voice_type: 'all' } : undefined, kind, undefined, true));
+    }
     let rows;
     if (id === 'minimax') {
       const data = await call(mini(p.mode) + '/v1/get_voice', key, { voice_type: 'all' }, 'json', undefined, true);

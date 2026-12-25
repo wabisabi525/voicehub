@@ -309,7 +309,10 @@ function render() {
         state.admin
           ? `<div id="vh-third" ${p.mode === 'third' ? '' : 'hidden'}>
       <label>API 协议<select id="vh-protocol">${options(provider === 'cosyvoice' ? { openai: 'OpenAI 兼容' } : { native: names[provider] + ' 兼容', openai: 'OpenAI 兼容' }, p.protocol || 'native')}</select></label>
-      <label>合成 URL<input id="vh-url" type="url" autocomplete="off" maxlength="800" placeholder="${p.protocol === 'openai' ? endpoints.index : endpoints[provider]}" value="${esc(p.url)}"></label></div>`
+      <label>合成 URL<input id="vh-url" type="url" autocomplete="off" maxlength="800" placeholder="${p.protocol === 'openai' ? endpoints.index : endpoints[provider]}" value="${esc(p.url)}"></label>
+      ${state.direct || state.thirdPartyVoiceList ? `<label>音色列表 URL（可选）<input id="vh-voice-list-url" type="url" autocomplete="off" maxlength="800" placeholder="https://tts.example.test/v1/voices" value="${esc(p.voiceListURL)}"></label>
+      <label>音色列表协议<select id="vh-voice-list-format">${options({ get: 'GET · JSON', minimax: 'POST · MiniMax 兼容' }, p.voiceListFormat || 'get')}</select></label>` :
+      '<p>更新 VoiceHub 酒馆服务端插件后可配置第三方音色列表。</p>'}</div>`
           : ''
       }
       ${state.direct && provider === 'index' ? `<div id="vh-original-url" ${p.mode === 'original' ? '' : 'hidden'}><label>IndexTTS 合成 URL<input id="vh-index-url" type="url" autocomplete="off" maxlength="800" placeholder="https://tts.example.test/v1/audio/speech" value="${esc(p.mode === 'original' ? p.url : '')}"></label></div>` : ''}
@@ -595,11 +598,14 @@ async function action(code) {
     return;
   }
   if (act === 'list') {
-    voices[arg] = await api('voices/' + arg);
+    const profile = state.profiles[arg];
+    const rows = await api('voices/' + arg);
+    if (state.profiles[arg] !== profile) return;
+    voices[arg] = rows;
     render();
-    notice(arg === 'cosyvoice' && !voices[arg].length
+    notice(arg === 'cosyvoice' && profile.mode !== 'third' && !rows.length
       ? '当前模型无预置示例，请填入该模型对应的音色 ID'
-      : `${names[arg]} · ${voices[arg].length} 个音色`);
+      : `${names[arg]} · ${rows.length} 个音色`);
     return;
   }
   if (act === 'connect' || act === 'clear-key') {
@@ -622,6 +628,10 @@ async function action(code) {
       mode,
       url,
       protocol,
+      ...(mode === 'third' && $('#vh-voice-list-url') ? {
+        voiceListURL: $('#vh-voice-list-url').value.trim(),
+        voiceListFormat: $('#vh-voice-list-format').value,
+      } : {}),
       workspace,
       key,
       model: useModelSelect(provider) && mode === 'third' ? $('#vh-custom-model').value : $('#vh-model').value,

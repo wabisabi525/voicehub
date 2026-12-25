@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
 import { originalEndpoint, thirdEndpoint } from './endpoints.mjs';
 import { cosyVoiceSamples, synthesiseCosyVoice } from './cosyvoice.mjs';
+import { parseVoiceList, voiceListOptions } from './voice-list.mjs';
 
 const mini = (region) => (region === 'cn' ? 'https://api.minimax.cn' : 'https://api.minimax.io');
 const breeze = 'https://api.breeze.blue/v1';
@@ -61,7 +62,7 @@ export function payload(line) {
 }
 
 export function providers({ mock, endpoint, allowedOrigins = [], request = fetch, fixtures = '/fixtures', openSocket }) {
-  async function call(url, key, body, kind = 'bearer', signal) {
+  async function call(url, key, body, kind = 'bearer', signal, voiceList = false) {
     if (mock) failure('模拟环境禁止外连');
     const headers = { 'content-type': 'application/json' };
     if (key) {
@@ -92,7 +93,7 @@ export function providers({ mock, endpoint, allowedOrigins = [], request = fetch
       chunks.push(chunk);
     }
     const buf = Buffer.concat(chunks);
-    if ((kind === 'breeze' && body) || kind === 'wav') {
+    if (!voiceList && ((kind === 'breeze' && body) || kind === 'wav')) {
       const result = audio(buf);
       if (kind === 'wav' && result.type !== 'audio/wav') failure('接口未返回 WAV 音频');
       return result;
@@ -112,7 +113,13 @@ export function providers({ mock, endpoint, allowedOrigins = [], request = fetch
         { id: 'summer', name: '小夏' },
         { id: 'lin', name: '林深' },
       ];
-    if (p.mode === 'third') failure('第三方接口请手动填写音色 ID');
+    if (p.mode === 'third') {
+      const synth = thirdEndpoint(p.url, id, p.protocol, allowedOrigins);
+      const { voiceListURL, voiceListFormat } = voiceListOptions(p.voiceListURL, p.voiceListFormat, synth);
+      const kind = id === 'breeze' && p.protocol === 'native' ? 'breeze' : 'bearer';
+      return parseVoiceList(await call(voiceListURL, p.key,
+        voiceListFormat === 'minimax' ? { voice_type: 'all' } : undefined, kind, undefined, true));
+    }
     if (id === 'cosyvoice') return cosyVoiceSamples(p);
     let rows;
     if (id === 'minimax') {

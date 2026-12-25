@@ -3,6 +3,7 @@ import { writeFileSync, readFileSync, mkdirSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { providers } from './providers.mjs';
+import { voiceListOptions } from './voice-list.mjs';
 import {
   modes, protocols, thirdEndpoint, currentProfiles, miniMaxModels, cosyVoiceModels, cosyWorkspace,
 } from './endpoints.mjs';
@@ -78,13 +79,14 @@ CREATE TABLE IF NOT EXISTS cache (account TEXT, hash TEXT, touched INTEGER, mime
   };
   const publicConfigs = (admin) =>
     Object.fromEntries(
-      Object.entries(configs()).map(([id, { key, url, workspace, ...p }]) => [
+      Object.entries(configs()).map(([id, { key, url, workspace, voiceListURL, voiceListFormat, ...p }]) => [
         id,
         {
           ...p,
           ...(id === 'minimax' ? { modelOptions: miniMaxModels } : {}),
           ...(id === 'cosyvoice' ? { modelOptions: cosyVoiceModels } : {}),
           ...(admin && url ? { url } : {}),
+          ...(admin && voiceListURL ? { voiceListURL, voiceListFormat } : {}),
           ...(admin && workspace ? { workspace } : {}),
           ...(embedded ? { keyPresent: !!key } : {}),
           configured:
@@ -305,6 +307,7 @@ CREATE TABLE IF NOT EXISTS cache (account TEXT, hash TEXT, touched INTEGER, mime
         return send({
           admin,
           mock,
+          thirdPartyVoiceList: true,
           ...(embedded ? { embedded: true } : {}),
           profiles: publicConfigs(admin),
           settings: read(a, 'settings', {}),
@@ -334,6 +337,13 @@ CREATE TABLE IF NOT EXISTS cache (account TEXT, hash TEXT, touched INTEGER, mime
               protocol: b.protocol,
               url: thirdEndpoint(b.url, id, b.protocol, mock ? null : allowedOrigins),
             };
+            const keepList = !Object.hasOwn(b, 'voiceListURL') &&
+              prev.mode === 'third' && prev.url === target.url && prev.protocol === target.protocol;
+            Object.assign(target, voiceListOptions(
+              keepList ? prev.voiceListURL : b.voiceListURL,
+              keepList ? prev.voiceListFormat : b.voiceListFormat,
+              target.url,
+            ));
           } catch (e) {
             unsafe(e.message);
           }
@@ -372,9 +382,12 @@ CREATE TABLE IF NOT EXISTS cache (account TEXT, hash TEXT, touched INTEGER, mime
         const id = url.split('/')[2],
           p = configs()[id];
         if (!Object.hasOwn(defaults, id)) unsafe('未知服务商');
-        if (!mock && p.mode === 'third') unsafe('第三方接口请手动填写音色 ID');
+        if (!mock && p.mode === 'third') {
+          if (!p.voiceListURL) unsafe('请先保存第三方音色列表 URL，或手动填写音色 ID');
+          if (!thirdReady(id, p.url, p.protocol)) unsafe('第三方 URL 无效或域名未获部署授权');
+        }
         if (p.migrationRequired) unsafe('请管理员重新保存 IndexTTS 连接');
-        if (!mock && p.mode !== 'original' && !p.key) unsafe('请先设置 API Key');
+        if (!mock && !['original', 'third'].includes(p.mode) && !p.key) unsafe('请先设置 API Key');
         if (!mock && p.mode === 'original' && !endpoint)
           unsafe(embedded ? '请在 VoiceHub 服务端配置 indexEndpoint' : '请设置 VH_INDEX_ENDPOINT');
         return send(await provider.list(id, p));
