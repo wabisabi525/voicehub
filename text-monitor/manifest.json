@@ -1,0 +1,11 @@
+{
+  "display_name": "文字生成监控",
+  "name": "text-generation-monitor",
+  "version": "0.1.0",
+  "author": "VoiceHub",
+  "loading_order": 111,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css"
+}

@@ -1,0 +1,4 @@
+services:
+  sillytavern:
+    volumes:
+      - ${VH_ROOT:-.}/text-monitor:/home/node/app/public/scripts/extensions/third-party/text-generation-monitor:ro

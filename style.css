@@ -1,0 +1,334 @@
+#vh-panel,
+#vh-dock,
+#vh-lab,
+.vh-launch {
+  --vh-ink: #f2f4f3;
+  --vh-quiet: #b1b9b6;
+  --vh-accent: #79e1b8;
+  --vh-edge: #393e3c;
+  font:
+    15px/1.55 system-ui,
+    'Microsoft YaHei',
+    sans-serif;
+  letter-spacing: 0;
+  color: var(--vh-ink);
+  background: #1b1e1d;
+  text-shadow: none;
+  border: 1px solid var(--vh-edge);
+  border-radius: 8px;
+  box-sizing: border-box;
+}
+#vh-panel {
+  width: min(536px, 96vw);
+  max-width: 96vw;
+  max-height: 90dvh;
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  box-shadow: 0 22px 80px #0007;
+  color-scheme: dark;
+}
+#vh-panel[open] {
+  display: flex;
+  flex-direction: column;
+}
+#vh-panel::backdrop {
+  background: #080c0bb3;
+}
+#vh-panel * {
+  box-sizing: border-box;
+  letter-spacing: 0;
+  text-shadow: none;
+}
+#vh-panel :is(header, footer, nav, .vh-row),
+#vh-dock:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#vh-panel header {
+  padding: 17px 18px 9px;
+  font-size: 19px;
+}
+#vh-panel header b i,
+#vh-dock i,
+.vh-launch i,
+#vh-lab i {
+  color: var(--vh-accent);
+}
+#vh-panel header small {
+  color: #ffd99e;
+  font-size: 12px;
+}
+#vh-panel header button,
+#vh-panel .vh-row strong + * {
+  margin-left: auto;
+}
+#vh-panel nav {
+  padding: 0 16px;
+  gap: 0;
+  border-bottom: 1px solid var(--vh-edge);
+}
+#vh-panel nav button {
+  border: 0;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  flex: 1;
+  background: none;
+  color: var(--vh-quiet);
+  padding: 9px 0;
+}
+#vh-panel nav button.active {
+  color: var(--vh-accent);
+  border-bottom-color: currentColor;
+}
+#vh-panel section {
+  padding: 16px 20px;
+  overflow: auto;
+  min-height: 200px;
+  overscroll-behavior: contain;
+}
+#vh-panel button,
+#vh-dock button,
+.vh-launch,
+#vh-lab {
+  color: inherit;
+  font: inherit;
+  background: #292e2c;
+  cursor: pointer;
+  border: 1px solid #404643;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+#vh-panel button:hover,
+#vh-dock button:hover,
+.vh-launch:hover,
+#vh-lab:hover {
+  background: #37443e;
+}
+#vh-panel
+  :is(button[data-act='play'], button[data-act='connect'], button[data-act='save'], .vh-row button.active) {
+  color: #0a291d;
+  background: var(--vh-accent);
+  border-color: transparent;
+  font-weight: 600;
+}
+#vh-panel :is(input:not([type='checkbox']), textarea, select) {
+  font: inherit;
+  color: inherit;
+  background: #111412;
+  border: 1px solid var(--vh-edge);
+  border-radius: 5px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 7px;
+  margin: 0;
+}
+#vh-panel :is(input[type='range'], input[type='checkbox']) {
+  accent-color: var(--vh-accent);
+  cursor: pointer;
+  padding: 0;
+}
+#vh-panel :is(input[type='checkbox']) {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+}
+#vh-panel label {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin: 10px 0;
+}
+#vh-panel label :is(select, input:not([type='checkbox'])) {
+  flex: 1;
+}
+#vh-panel fieldset {
+  border: none;
+  padding: 0;
+  margin: 16px 0;
+  min-width: 0;
+}
+#vh-panel fieldset:disabled {
+  opacity: 0.65;
+}
+#vh-panel summary {
+  cursor: pointer;
+  color: var(--vh-accent);
+  margin: 14px 0;
+}
+#vh-panel textarea,
+#vh-panel .vh-binding > select {
+  width: 100%;
+  margin: 8px 0;
+  resize: vertical;
+}
+#vh-panel #vh-set {
+  max-width: 42%;
+  flex: 1;
+}
+#vh-panel .vh-row {
+  flex-wrap: wrap;
+}
+#vh-panel .vh-actions {
+  margin: 15px 0 4px;
+}
+#vh-panel .vh-actions button:first-child {
+  flex: 1;
+}
+#vh-panel .vh-line {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--vh-edge);
+}
+#vh-panel .vh-line > div {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#vh-panel .vh-line b {
+  color: var(--vh-accent);
+  margin-right: 10px;
+}
+#vh-panel .vh-line:nth-child(3n + 2) b {
+  color: #ffbf97;
+}
+#vh-panel .vh-line:nth-child(3n) b {
+  color: #acccff;
+}
+#vh-panel .vh-line p {
+  margin: 4px 0 0;
+  line-height: 1.55;
+}
+#vh-panel .vh-line.current {
+  background: #24382f;
+  box-shadow: inset 3px 0 var(--vh-accent);
+  padding-left: 10px;
+}
+#vh-panel small {
+  font-size: 12px;
+  color: var(--vh-quiet);
+}
+#vh-panel .vh-binding {
+  margin: 12px 0;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--vh-edge);
+}
+#vh-panel .vh-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 8px;
+  margin-top: 8px;
+}
+#vh-panel footer:not(:empty) {
+  padding: 12px 16px;
+  background: #161917;
+}
+#vh-panel footer .vh-row {
+  width: 100%;
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+  gap: 5px;
+}
+#vh-panel #vh-time {
+  flex: 1;
+  width: 60px;
+}
+#vh-panel #vh-rate {
+  width: 80px;
+  padding: 6px 3px;
+}
+#vh-notice:not(:empty) {
+  padding: 6px 18px;
+  color: #ffda99;
+  background: #3c3225;
+  overflow-wrap: anywhere;
+}
+#vh-dock,
+#vh-lab {
+  position: fixed;
+  z-index: 3002;
+  right: 14px;
+  bottom: calc(90px + env(safe-area-inset-bottom));
+  max-width: 94vw;
+  padding: 8px 12px;
+  box-shadow: 0 5px 24px #0005;
+}
+#vh-dock span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 36vw;
+}
+#vh-dock:not([hidden]) ~ #vh-lab {
+  display: none;
+}
+#vh-dock,
+#vh-lab {
+  top: calc(100dvh - 154px - env(safe-area-inset-bottom));
+  bottom: auto;
+  left: auto;
+  width: max-content;
+  margin: 0;
+}
+.vh-launch {
+  font-size: 13px;
+}
+.vh-message-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin: 6px 0;
+}
+.vh-message-actions button,
+.vh-inline {
+  min-width: 32px;
+  min-height: 32px;
+  color: inherit;
+  border: 1px solid var(--SmartThemeBorderColor, #777);
+  border-radius: 5px;
+  background: var(--SmartThemeBlurTintColor, #242424);
+  cursor: pointer;
+}
+.vh-inline {
+  margin-inline-start: .4em;
+}
+#vh-dock button[aria-pressed="true"] {
+  opacity: .6;
+}
+@media (max-width: 540px) {
+  #vh-panel section {
+    padding: 12px;
+  }
+  #vh-panel footer:not(:empty) {
+    padding: 10px 8px;
+  }
+  #vh-panel button,
+  #vh-dock button {
+    min-height: 42px;
+    min-width: 38px;
+    padding: 6px;
+  }
+  #vh-panel :is(input, textarea, select) {
+    font-size: 16px !important;
+  }
+  #vh-panel footer .vh-row {
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+  #vh-panel #vh-time {
+    order: -1;
+    flex: 1 0 100%;
+    height: 22px;
+  }
+  #vh-panel .vh-row strong {
+    overflow-wrap: anywhere;
+    max-width: 45%;
+  }
+}

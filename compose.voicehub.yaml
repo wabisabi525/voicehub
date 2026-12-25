@@ -1,0 +1,37 @@
+services:
+  sillytavern:
+    depends_on:
+      voicehub:
+        condition: service_healthy
+    environment:
+      SILLYTAVERN_ENABLESERVERPLUGINS: "true"
+      SILLYTAVERN_ENABLESERVERPLUGINSAUTOUPDATE: "false"
+    volumes:
+      - ${VH_ROOT:-.}/bridge:/home/node/app/plugins/voice-hub:ro
+      - vh-token:/run/voicehub:ro
+  voicehub:
+    image: node:22-bookworm-slim
+    working_dir: /service
+    command: ["node", "server.mjs"]
+    restart: unless-stopped
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    environment:
+      VOICEHUB_MODE: ${VH_MODE:-disabled}
+      INDEX_ENDPOINT: ${VH_INDEX_ENDPOINT:-}
+      THIRD_PARTY_ORIGINS: ${VH_THIRD_PARTY_ORIGINS:-}
+      CACHE_MB: ${VH_CACHE_MB:-512}
+    volumes:
+      - ${VH_ROOT:-.}/service:/service:ro
+      - vh-store:/store
+      - vh-token:/run/voicehub
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:9081/health').then(r=>process.exit(r.ok?0:1))"]
+      interval: 10s
+      start_period: 12s
+      start_interval: 1s
+      timeout: 4s
+      retries: 3
+volumes:
+  vh-token:
+  vh-store:

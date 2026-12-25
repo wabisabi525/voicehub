@@ -1,0 +1,809 @@
+import { demo, filters, parse, prompt, inlineMatches } from './parser.js';
+const context = () => window.SillyTavern.getContext();
+const names = { minimax: 'MiniMax', breeze: 'Breeze', index: 'IndexTTS' };
+const models = {
+  minimax: ['speech-2.8-turbo', 'speech-2.8-hd', 'speech-2.6-turbo', 'speech-2.6-hd'],
+  breeze: ['breeze-tts-2', 'breeze-tts-2-multilingual'],
+  index: ['index-tts2'],
+};
+const freshId = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
+const modes = {
+  minimax: { cn: '官方 · 国内站', global: '官方 · 国际站', third: '第三方服务' },
+  breeze: { cloud: '官方云端', third: '第三方服务' },
+  index: { original: '原版兼容 / 本地', third: '第三方服务' },
+};
+const endpoints = {
+  minimax: 'https://tts.example.test/v1/t2a_v2',
+  breeze: 'https://tts.example.test/v1/text-to-speech/{voice_id}',
+  index: 'https://tts.example.test/v1/audio/speech',
+};
+const labels = {
+  idle: '未提交',
+  queued: '等待',
+  running: '合成中',
+  ready: '就绪',
+  failed: '失败',
+  cancelled: '已停止',
+  unknown: '结果未知',
+};
+const esc = (s) =>
+  String(s ?? '').replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
+  );
+const options = (obj, value) =>
+  Object.entries(obj)
+    .map(([id, name]) => `<option value="${esc(id)}" ${id === value ? 'selected' : ''}>${esc(name)}</option>`)
+    .join('');
+const icon = (key) => `<i class="fa-solid fa-${key}" aria-hidden="true"></i>`;
+const button = (act, key, label, text = '') =>
+  `<button type="button" data-act="${act}" title="${label}" aria-label="${label}">${icon(key)}${text ? ` ${text}` : ''}</button>`;
+const base = '/api/plugins/voice-hub/';
+async function api(path, data) {
+  const r = await fetch(base + path, {
+    cache: 'no-store',
+    ...(data ? { method: 'POST', headers: context().getRequestHeaders(), body: JSON.stringify(data) } : {}),
+  });
+  if (path === 'state' && r.status === 404) throw Error('请先部署 VoiceHub 服务及酒馆桥接插件');
+  if (!r.ok) throw Error((await r.json().catch(() => ({}))).error || `VoiceHub HTTP ${r.status}`);
+  return r.json();
+}
+const dialog = document.createElement('dialog');
+dialog.id = 'vh-panel';
+dialog.innerHTML = `<header><b>${icon('wave-square')} VoiceHub</b><small></small>${button('close', 'xmark', '关闭')}</header>
+<nav>${Object.entries({ lines: '配音', roles: '角色', providers: '服务商', prefs: '设置' })
+  .map(([k, v]) => `<button data-act="tab:${k}">${v}</button>`)
+  .join('')}</nav>
+<div id="vh-notice" role="status"></div><section></section><footer></footer>`;
+const $ = (sel) => dialog.querySelector(sel);
+const dock = document.createElement('div');
+dock.id = 'vh-dock';
+dock.hidden = true;
+dock.innerHTML = `${button('expand', 'wave-square', '展开播放器')}<span></span>${button('prev', 'backward-step', '上一句')}${button('toggle', 'play', '播放或暂停')}${button('next', 'forward-step', '下一句')}${button('mute', 'volume-high', '静音或恢复')}${button('stop', 'stop', '停止')}`;
+document.body.append(dialog, dock);
+const audio = new Audio();
+audio.preload = 'auto';
+let state,
+  prefs,
+  card,
+  source = '',
+  sourceIndex = null,
+  tab = 'lines',
+  provider = 'minimax',
+  lines = [],
+  job = null,
+  selected = -1,
+  epoch = 0,
+  playing = false,
+  rate = 1,
+  voices = {},
+  busy = false,
+  dirty = false;
+const getCard = () => {
+  const c = context();
+  return c.groupId ? `group_${c.groupId}` : c.characters?.[c.characterId]?.avatar || 'default';
+};
+const notice = (message) => {
+  $('#vh-notice').textContent = message;
+};
+function report(e) {
+  busy = false;
+  notice(e.message);
+  if (!dialog.open) window.toastr?.warning(e.message, 'VoiceHub');
+}
+const defaults = () => ({
+  mode: 'gal',
+  lang: '',
+  prompt,
+  filters,
+  depth: 4,
+  role: 'system',
+  buffer: 2,
+  volume: 1,
+  durationFactor: 1,
+  emoAlpha: 0.6,
+  useRandom: false,
+  inline: false,
+  cards: {},
+});
+function initCard() {
+  const key = 'card:' + card;
+  prefs.cards[key] ??= {
+    current: '默认',
+    sets: {
+      默认: state.mock
+        ? {
+            旁白: { provider: 'minimax', voice: 'narrator' },
+            小夏: { provider: 'breeze', voice: 'summer' },
+            林深: { provider: 'index', voice: 'lin' },
+          }
+        : {},
+    },
+  };
+  return prefs.cards[key];
+}
+const map = () => {
+  const s = initCard();
+  return s.sets[s.current];
+};
+function resolve(line) {
+  const { display: _display, ...segment } = line;
+  const v = Object.hasOwn(map(), line.speaker) ? map()[line.speaker] : null;
+  const provider = v?.provider || 'minimax';
+  const valid = !state.profiles[provider].migrationRequired && (!v?.mode || v.mode === state.profiles[provider].mode);
+  return {
+    ...segment,
+    voice: valid ? v?.voice || '' : '',
+    provider,
+    speed: v?.speed || 1,
+    model: state.profiles[provider].mode === 'third' ? '' : v?.model || '',
+    ...(provider === 'index' && state.profiles[provider].protocol !== 'openai' && {
+      indexOptions: { durationFactor: prefs.durationFactor, emoAlpha: prefs.emoAlpha, useRandom: prefs.useRandom },
+    }),
+  };
+}
+async function refresh() {
+  const next = await api('state');
+  state = next;
+  if (!dirty) {
+    prefs = { ...defaults(), ...state.settings };
+    audio.volume = Math.max(0, Math.min(1, Number(prefs.volume) || 0));
+  }
+}
+async function save() {
+  await api('settings', prefs);
+  dirty = false;
+  notice('已保存');
+}
+function currentRevision() {
+  let h = 2166136261;
+  for (const ch of JSON.stringify([context().chatId, sourceIndex, lines.map(resolve), state.profiles]))
+    h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+  return String(h >>> 0);
+}
+function resetPlayer() {
+  epoch++;
+  audio.pause();
+  audio.removeAttribute('src');
+  audio.load();
+  audio.dataset.current = '';
+  selected = -1;
+  playing = false;
+  busy = false;
+  job = null;
+  dock.hidden = true;
+}
+function readLines() {
+  lines = parse(source, prefs);
+  job =
+    state.recent.find(
+      (j) => j.card === card && j.revision === currentRevision() && j.lines.length === lines.length,
+    ) || null;
+}
+async function open(index = null, page = 'lines', show = true) {
+  const turn = ++open.turn;
+  const c = context(),
+    text = index === null ? demo : c.chat[index]?.mes;
+  if (!text) return;
+  const target = getCard();
+  if (show && !dialog.open) dialog.showModal();
+  notice('');
+  await refresh();
+  if (turn !== open.turn || getCard() !== target) return false;
+  const changed = target !== card || source !== text || index !== sourceIndex;
+  if (changed) {
+    resetPlayer();
+    source = text;
+    sourceIndex = index;
+    card = target;
+  }
+  if (changed || !job || job.revision !== currentRevision()) readLines();
+  tab = page;
+  render();
+  if (job?.lines.some((l) => ['running', 'queued'].includes(l.status))) poll(epoch, job.id);
+  return true;
+}
+open.turn = 0;
+function render() {
+  $('header small').textContent = state.mock ? '模拟 · 固定样音' : '云端';
+  for (const el of dialog.querySelectorAll('nav button'))
+    el.classList.toggle('active', el.dataset.act === `tab:${tab}`);
+  const section = $('section');
+  const store = initCard();
+  const profile = `<div class="vh-row"><strong>${sourceIndex === null ? '示例对白' : `消息 #${sourceIndex}`}</strong>
+    <select id="vh-set" aria-label="配音方案">${options(Object.fromEntries(Object.keys(store.sets).map((n) => [n, n])), store.current)}</select>
+    ${button('add', 'plus', '新建配音方案')}${button('rename', 'pen', '重命名配音方案')}${button('remove', 'trash-can', '删除配音方案')}</div>`;
+  if (tab === 'lines') {
+    section.innerHTML =
+      profile +
+      `<div class="vh-row vh-actions">${button('play', 'play', '整条播放', '整条播放')}${button('prepare', 'cloud-arrow-down', '预生成', '预生成')}${button('tab:roles', 'sliders', '配置音色')}</div>
+    <div id="vh-lines">${
+      lines
+        .map(
+          (
+            l,
+            i,
+          ) => `<div class="vh-line" data-i="${i}"><div><b>${esc(l.speaker)}</b><small>${names[resolve(l).provider]} · ${esc(resolve(l).voice || '未绑定')}</small><p>${esc(l.text)}</p><small class="vh-status"></small></div>
+      ${button('single:' + i, 'play', '单句播放')}${button('retry:' + i, 'rotate-right', '重试本句')}</div>`,
+        )
+        .join('') || '<p>没有匹配的台词。可在设置中切换到听书模式。</p>'
+    }</div>`;
+  } else if (tab === 'roles') {
+    const speakers = [...new Set(['旁白', ...lines.map((l) => l.speaker), ...Object.keys(map())])];
+    section.innerHTML =
+      profile +
+      speakers
+        .map((s, i) => {
+          const binding = resolve({ speaker: s }),
+            id = binding.provider;
+          const available = voices[id] || [];
+          return `<div class="vh-binding" data-speaker="${esc(s)}"><div class="vh-row"><strong>${esc(s)}</strong>${button('list:' + id, 'arrows-rotate', '加载音色列表')}${button('listen:' + i, 'volume-high', '试听音色')}</div>
+      <div class="vh-grid"><select aria-label="供应商" data-field="provider">${options(names, id)}</select>
+      <input aria-label="音色 ID" data-field="voice" list="vh-list-${i}" placeholder="音色 ID / 文件名" value="${esc(binding.voice)}">
+      <datalist id="vh-list-${i}">${available.map((v) => `<option value="${esc(v.id)}">${esc(v.name)}</option>`).join('')}</datalist></div>
+      ${available.length ? `<select data-field="pick" aria-label="音色库">${options({ '': '选择音色', ...Object.fromEntries(available.map((v) => [v.id, v.name])) }, binding.voice)}</select>` : ''}
+      ${id !== 'index' && models[id].length && state.profiles[id].mode !== 'third' ? `<label>模型<select data-field="model">${options({ '': '跟随供应商', ...Object.fromEntries(models[id].map((v) => [v, v])) }, binding.model)}</select></label>` : ''}
+      <label>语速 <input data-field="speed" type="range" min=".7" max="1.2" step=".05" value="${esc(binding.speed)}"></label></div>`;
+        })
+        .join('') +
+      `<div class="vh-row">${button('role', 'user-plus', '添加角色', '添加角色')}${button('import', 'file-import', '预览原版映射', '导入原版')}</div>`;
+  } else if (tab === 'providers') {
+    const p = state.profiles[provider];
+    section.innerHTML = `<div class="vh-row">${Object.keys(names)
+      .map(
+        (id) =>
+          `<button class="${provider === id ? 'active' : ''}" data-act="provider:${id}">${names[id]}</button>`,
+      )
+      .join('')}</div>
+      <fieldset ${!state.admin ? 'disabled' : ''}><label>接入方式<select id="vh-mode">${options(modes[provider], p.mode)}</select></label>
+      ${
+        state.admin
+          ? `<div id="vh-third" ${p.mode === 'third' ? '' : 'hidden'}>
+      <label>API 协议<select id="vh-protocol">${options({ native: names[provider] + ' 兼容', openai: 'OpenAI 兼容' }, p.protocol || 'native')}</select></label>
+      <label>合成 URL<input id="vh-url" type="url" autocomplete="off" maxlength="800" placeholder="${p.protocol === 'openai' ? endpoints.index : endpoints[provider]}" value="${esc(p.url)}"></label></div>`
+          : ''
+      }
+      <label>模型 ID<input id="vh-model" list="vh-models" value="${esc(p.model)}"></label>
+      <datalist id="vh-models">${models[provider].map((v) => `<option value="${v}"></option>`).join('')}</datalist>
+      <label>API Key<input type="password" autocomplete="new-password" id="vh-key" ${state.mock ? 'disabled' : ''} placeholder="${state.mock ? '模拟环境 · 无需密钥' : p.configured ? '已配置 · 留空不变' : '未配置'}"></label>
+      <div class="vh-row">${button('connect', 'floppy-disk', '保存连接', '保存连接')}${state.mock ? '' : button('clear-key', 'key', '清除密钥')}</div></fieldset>
+      <div class="vh-row">${button('list:' + provider, 'list', '获取音色', '获取音色')}<small>${voices[provider]?.length ?? 0} 个音色</small></div>
+      ${p.migrationRequired ? '<p>旧接入方式已移除，请重新保存连接并绑定音色。</p>' : ''}
+      ${(voices[provider] || []).map((v) => `<div class="vh-line"><div><b>${esc(v.name)}</b><p>${esc(v.id)}</p></div></div>`).join('')}`;
+  } else {
+    const checks = { inline: '聊天正文逐句播放按钮', inject: '注入角色与情绪提示词', auto: '自动预生成', progressive: '边生成边播放' };
+    section.innerHTML = `<label>解析模式<select data-pref="mode">${options({ gal: 'GAL 对话', book: '听书' }, prefs.mode)}</select></label>
+      <label>配音语言<select data-pref="lang">${options({ '': '原文', JA: '日语', EN: '英语', ES: '西班牙语', AR: '阿拉伯语' }, prefs.lang)}</select></label>
+      ${Object.entries(checks)
+        .map(
+          ([k, n]) =>
+            `<label><input type="checkbox" data-pref="${k}" ${prefs[k] ? 'checked' : ''}>${n}</label>`,
+        )
+        .join('')}
+      <label>起播句数<input type="number" min="1" max="20" data-pref="buffer" value="${esc(prefs.buffer)}"></label>
+      <label>播放音量<input type="range" min="0" max="1" step=".05" data-pref="volume" value="${esc(prefs.volume)}"></label>
+      <details><summary>IndexTTS 原生推理</summary>
+      <label>生成时长倍率<input type="number" min=".5" max="2" step=".05" data-pref="durationFactor" value="${esc(prefs.durationFactor)}"></label>
+      <label>情感强度<input type="number" min="0" max="1" step=".05" data-pref="emoAlpha" value="${esc(prefs.emoAlpha)}"></label>
+      <label><input type="checkbox" data-pref="useRandom" ${prefs.useRandom ? 'checked' : ''}>随机情绪参考</label></details>
+      <details><summary>提示词与过滤规则</summary><textarea data-pref="prompt" rows="6">${esc(prefs.prompt)}</textarea>
+      <label>注入角色<select data-pref="role">${options({ system: 'System', user: 'User', assistant: 'Assistant' }, prefs.role)}</select></label>
+      <label>深度<input type="number" min="0" max="100" data-pref="depth" value="${esc(prefs.depth)}"></label>
+      <label>正则过滤 JSON</label><textarea data-pref="filters" rows="5">${esc(JSON.stringify(prefs.filters, null, 2))}</textarea></details>
+      <div class="vh-row"><span>${state.cache.count} 条缓存 · ${((state.cache.bytes || 0) / 1048576).toFixed(1)} MB</span>${button('clear', 'trash-can', '清除我的音频缓存')}</div>`;
+  }
+  $('footer').innerHTML =
+    tab === 'lines'
+      ? `<div class="vh-row">${button('prev', 'backward-step', '上一句')}${button('toggle', 'play', '播放或暂停')}${button('next', 'forward-step', '下一句')}${button('stop', 'stop', '停止任务')}
+    <input type="range" id="vh-time" min="0" max="100" value="0" aria-label="句内进度"><select aria-label="播放倍速" id="vh-rate">${options({ 0.75: '0.75×', 1: '1×', 1.25: '1.25×', 1.5: '1.5×', 2: '2×' }, String(rate))}</select></div>`
+      : tab === 'providers'
+        ? ''
+        : `<div class="vh-row">${button('save', 'floppy-disk', '保存设置', '保存设置')}</div>`;
+  sync();
+}
+function sync() {
+  for (const el of dialog.querySelectorAll('.vh-line[data-i]')) {
+    const i = Number(el.dataset.i),
+      l = job?.lines[i];
+    el.classList.toggle('current', selected === i);
+    el.querySelector('.vh-status').textContent = l
+      ? (l.cached ? '缓存' : labels[l.status]) + (l.error ? ' · ' + l.error : '')
+      : '';
+  }
+  for (const root of [dialog, dock]) {
+    const b = root.querySelector('[data-act="toggle"]');
+    if (b) b.innerHTML = icon(playing ? 'pause' : 'play');
+  }
+  dock.querySelector('span').textContent =
+    selected >= 0 ? `${selected + 1}/${lines.length} ${lines[selected]?.speaker || ''}` : 'VoiceHub';
+  dock.hidden = dialog.open || selected < 0;
+  dock.querySelector('[data-act="mute"]').setAttribute('aria-pressed', String(audio.muted));
+}
+let endIndex = 0;
+function tick() {
+  if (!playing || selected < 0 || !job) return;
+  const l = job.lines[selected];
+  if (!l || selected > endIndex) {
+    playing = false;
+    selected = -1;
+    sync();
+    return;
+  }
+  if (l.status !== 'ready') {
+    if (['failed', 'unknown', 'cancelled'].includes(l.status)) {
+      playing = false;
+      notice('本句未完成，可重试或跳至下一句');
+      sync();
+    }
+    return;
+  }
+  if (!prefs.progressive && job.lines.some((l) => ['running', 'queued'].includes(l.status))) return;
+  if (
+    prefs.progressive &&
+    selected === 0 &&
+    job.lines
+      .slice(selected, Math.min(endIndex + 1, selected + prefs.buffer))
+      .some((l) => ['running', 'queued'].includes(l.status))
+  )
+    return;
+  const url = base + `jobs/${job.id}/audio/${selected}`;
+  if (audio.dataset.current === url) return;
+  audio.dataset.current = url;
+  audio.src = url;
+  audio.playbackRate = rate;
+  dialog.querySelector('.current')?.scrollIntoView({ block: 'nearest' });
+  playAudio();
+}
+function playAudio() {
+  const turn = epoch;
+  audio.play().catch((e) => {
+    if (turn !== epoch || e.name === 'AbortError') return;
+    playing = false;
+    sync();
+    notice(e.name === 'NotAllowedError' ? '点播放继续' : '音频不可用，请重试本句');
+  });
+}
+function jump(i, end = lines.length - 1) {
+  if (!job || i < 0 || i >= lines.length) return;
+  audio.pause();
+  audio.dataset.current = '';
+  selected = i;
+  endIndex = end;
+  playing = true;
+  sync();
+  tick();
+}
+audio.onended = () => {
+  if (playing) {
+    selected++;
+    sync();
+    tick();
+  }
+};
+audio.ontimeupdate = () => {
+  if ($('#vh-time')) $('#vh-time').value = audio.duration ? (100 * audio.currentTime) / audio.duration : 0;
+};
+let pollId = 0;
+async function poll(turn, id) {
+  const ticket = ++pollId;
+  while (turn === epoch && job?.id === id) {
+    if (!job.lines.some((l) => ['running', 'queued'].includes(l.status))) return;
+    await new Promise((r) => setTimeout(r, 600));
+    if (turn !== epoch || job?.id !== id || ticket !== pollId) return;
+    let next;
+    try {
+      next = await api('jobs/' + id);
+    } catch {
+      notice('连接中断，回到页面后再查询');
+      return;
+    }
+    if (turn !== epoch || job?.id !== id || ticket !== pollId) return;
+    job = next;
+    sync();
+    tick();
+  }
+}
+async function submit(play, index = -1, force = false) {
+  if (busy) return;
+  if (!lines.length) throw Error('没有匹配的台词');
+  if (
+    !force &&
+    job &&
+    (index >= 0 ? [job.lines[index]] : job.lines).every(
+      (l) => l.status === 'ready' || l.status === 'running' || l.status === 'queued',
+    )
+  ) {
+    if (play) {
+      jump(Math.max(index, 0), index >= 0 ? index : lines.length - 1);
+    }
+    return;
+  }
+  if (job?.lines.some((l) => ['running', 'queued'].includes(l.status)))
+    throw Error('请等待当前任务完成，或先停止');
+  if (
+    !state.mock &&
+    (force || job?.lines.some((l) => l.status === 'unknown')) &&
+    !confirm('重新提交可能再次计费，继续吗？')
+  )
+    return;
+  const segments = lines.map((l, i) => (index < 0 || index === i ? resolve(l) : null));
+  const missing = segments.find((v) => v && !v.voice);
+  if (missing) {
+    tab = 'roles';
+    render();
+    throw Error(`请先为「${missing.speaker}」绑定音色`);
+  }
+  if (dirty) {
+    busy = true;
+    await save();
+  }
+  resetPlayer();
+  busy = true;
+  const turn = epoch;
+  notice('正在提交…');
+  const created = await api('jobs', { segments, requestId: freshId(), revision: currentRevision(), card });
+  if (turn !== epoch) {
+    await api(`jobs/${created.id}/cancel`, {});
+    return;
+  }
+  busy = false;
+  job = created;
+  notice('');
+  selected = play ? Math.max(index, 0) : -1;
+  endIndex = index < 0 ? lines.length - 1 : index;
+  playing = play;
+  sync();
+  tick();
+  await poll(turn, job.id);
+}
+async function action(code) {
+  const [act, arg] = code.split(':');
+  const i = Number(arg);
+  notice('');
+  if (act === 'close') return dialog.close();
+  if (act === 'expand') {
+    dialog.showModal();
+    tab = 'lines';
+    render();
+    return;
+  }
+  if (act === 'stop') {
+    const id = job?.id;
+    resetPlayer();
+    sync();
+    if (id) await api(`jobs/${id}/cancel`, {});
+    return;
+  }
+  if (act === 'toggle') {
+    if (selected < 0) return submit(true);
+    playing = !playing;
+    if (!playing) audio.pause();
+    else if (audio.dataset.current) playAudio();
+    else tick();
+    sync();
+    return;
+  }
+  if (act === 'mute') {
+    audio.muted = !audio.muted;
+    sync();
+    return;
+  }
+  if (act === 'prev' || act === 'next') {
+    const n = selected + (act === 'prev' ? -1 : 1);
+    if (n < 0 || n >= lines.length) return;
+    if (job?.lines[n]?.status === 'idle') return submit(true, n);
+    jump(n);
+    return;
+  }
+  if (act === 'play' || act === 'prepare') return submit(act === 'play');
+  if (act === 'single' || act === 'retry') return submit(true, i, act === 'retry');
+  if (act === 'tab') {
+    if (tab === 'prefs') {
+      readOptions();
+      resetPlayer();
+      readLines();
+    }
+    tab = arg;
+    render();
+    return;
+  }
+  if (act === 'provider') {
+    provider = arg;
+    render();
+    return;
+  }
+  if (act === 'list') {
+    voices[arg] = await api('voices/' + arg);
+    render();
+    notice(`${names[arg]} · ${voices[arg].length} 个音色`);
+    return;
+  }
+  if (act === 'connect' || act === 'clear-key') {
+    if (act === 'clear-key' && !confirm('清除当前供应商密钥？')) return;
+    const p = state.profiles[provider],
+      mode = $('#vh-mode').value;
+    const url = mode === 'third' ? $('#vh-url').value.trim() : undefined;
+    const protocol = mode === 'third' ? $('#vh-protocol').value : undefined;
+    if (
+      !state.mock &&
+      (mode !== p.mode || url !== p.url || protocol !== p.protocol) &&
+      !confirm('接入目标已变化，不会沿用原密钥。继续吗？')
+    )
+      return;
+    state.profiles = await api('providers', {
+      id: provider,
+      mode,
+      url,
+      protocol,
+      key: $('#vh-key').value,
+      model: $('#vh-model').value,
+      clear: act === 'clear-key',
+    });
+    delete voices[provider];
+    resetPlayer();
+    render();
+    notice(state.mock ? '模拟配置已保存' : '已保存连接，尚未试听');
+    return;
+  }
+  if (act === 'clear') {
+    if (!confirm('清除本账号的生成缓存？配音配置会保留。')) return;
+    await api('cache/clear', {});
+    resetPlayer();
+    await refresh();
+    render();
+    return;
+  }
+  if (act === 'listen') {
+    if (!state.mock && !confirm('试听会调用所选服务并可能计费，继续吗？')) return;
+    const speaker = dialog.querySelectorAll('.vh-binding')[i].dataset.speaker;
+    const seg = resolve({ speaker, text: '这是语音播放测试。', lang: 'ZH' });
+    if (!seg.voice) throw Error('请填写音色 ID');
+    resetPlayer();
+    const turn = epoch;
+    let test = await api('jobs', { card, requestId: freshId(), revision: 'preview', segments: [seg] });
+    while (turn === epoch && ['queued', 'running'].includes(test.lines[0].status)) {
+      await new Promise((r) => setTimeout(r, 500));
+      test = await api('jobs/' + test.id);
+    }
+    if (epoch !== turn) return;
+    if (test.lines[0].status !== 'ready') throw Error(test.lines[0].error || '试听失败');
+    audio.src = base + `jobs/${test.id}/audio/0`;
+    playAudio();
+    return;
+  }
+  const store = initCard();
+  if (act === 'add') {
+    const n = window.prompt('新配音方案名称')?.trim();
+    if (!n || n in store.sets) return;
+    store.sets[n] = structuredClone(map());
+    store.current = n;
+  } else if (act === 'rename') {
+    const n = window.prompt('配音方案名称', store.current)?.trim();
+    if (!n || n in store.sets) return;
+    store.sets[n] = map();
+    delete store.sets[store.current];
+    store.current = n;
+  } else if (act === 'remove') {
+    if (Object.keys(store.sets).length === 1) throw Error('至少保留一套配音方案');
+    if (!confirm('删除当前配音方案？')) return;
+    delete store.sets[store.current];
+    store.current = Object.keys(store.sets)[0];
+  } else if (act === 'role') {
+    const n = window.prompt('角色名')?.trim();
+    if (!n || n in map()) return;
+    map()[n] = { provider: 'minimax', voice: '' };
+  } else if (act === 'import') {
+    const c = context(),
+      key = c.groupId ? `group_${c.groupId}` : c.characterId != null ? `char_${c.characterId}` : 'default';
+    const old = c.extensionSettings['st-indextts2']?.voiceProfiles?.[key];
+    const pairs = Object.entries(old?.configs?.[old.selected] || {}).filter(
+      ([n, v]) => !(n in map()) && typeof v === 'string',
+    );
+    if (!pairs.length) throw Error('原版当前方案没有可新增的映射');
+    if (
+      !confirm(
+        '仅新增以下 IndexTTS 文件名映射，不上传录音。云端音色需要重新绑定。\n' +
+          pairs.map(([n, v]) => `${n} → ${v}`).join('\n'),
+      )
+    )
+      return;
+    for (const [n, v] of pairs) map()[n] = { provider: 'index', voice: v };
+  } else if (act === 'save') {
+    if (tab === 'prefs') readOptions();
+    await save();
+    audio.volume = prefs.volume;
+    decorate();
+    tab = 'lines';
+  }
+  if (act !== 'save') dirty = true;
+  resetPlayer();
+  readLines();
+  render();
+}
+function readOptions() {
+  const draft = { ...prefs };
+  for (const el of dialog.querySelectorAll('[data-pref]')) {
+    const k = el.dataset.pref;
+    draft[k] =
+      k === 'filters'
+        ? JSON.parse(el.value)
+        : el.type === 'checkbox'
+          ? el.checked
+          : el.type === 'number' || el.type === 'range'
+            ? Math.min(+el.max, Math.max(+el.min, +el.value))
+            : el.value;
+  }
+  parse(source, draft);
+  prefs = draft;
+  dirty = true;
+}
+function handle(e) {
+  const b = e.target.closest('[data-act]');
+  if (b) action(b.dataset.act).catch(report);
+}
+dialog.addEventListener('click', handle);
+dock.addEventListener('click', handle);
+dialog.onclose = () => {
+  if ($('#vh-key')) $('#vh-key').value = '';
+  sync();
+};
+dialog.oninput = (e) => {
+  const el = e.target;
+  if (el.id === 'vh-time' && audio.duration) audio.currentTime = (audio.duration * el.value) / 100;
+  if (el.id === 'vh-rate') {
+    rate = +el.value;
+    audio.playbackRate = rate;
+  }
+  if (el.dataset.field) {
+    const row = el.closest('[data-speaker]'),
+      speaker = row.dataset.speaker;
+    if (Object.hasOwn(Object.prototype, speaker)) return;
+    const id = row.querySelector('[data-field="provider"]').value;
+    const voice =
+      el.dataset.field === 'pick'
+        ? el.value
+        : el.dataset.field === 'provider'
+          ? ''
+          : row.querySelector('[data-field="voice"]').value.trim();
+    map()[speaker] = {
+      provider: id,
+      mode: state.profiles[id].mode,
+      voice,
+      speed: Number(row.querySelector('[data-field="speed"]').value),
+      model: el.dataset.field === 'provider' ? '' : row.querySelector('[data-field="model"]')?.value || '',
+    };
+    dirty = true;
+    resetPlayer();
+    if (['provider', 'pick'].includes(el.dataset.field)) render();
+  }
+};
+dialog.onchange = async (e) => {
+  const el = e.target;
+  try {
+    if (el.id === 'vh-set') {
+      initCard().current = el.value;
+      dirty = true;
+      resetPlayer();
+      render();
+    }
+    if (el.id === 'vh-mode') {
+      $('#vh-key').value = '';
+      $('#vh-third').hidden = el.value !== 'third';
+    }
+    if (el.id === 'vh-protocol') {
+      $('#vh-key').value = '';
+      $('#vh-url').placeholder = el.value === 'openai' ? endpoints.index : endpoints[provider];
+    }
+  } catch (err) {
+    report(err);
+  }
+};
+function decorate() {
+  for (const m of document.querySelectorAll('#chat .mes[is_user="false"]')) {
+    const container = m.querySelector('.mes_block');
+    const id = Number(m.getAttribute('mesid'));
+    const message = context().chat[id];
+    if (!container || !message || message.is_system) continue;
+    if (!container.querySelector('.vh-launch')) {
+      const controls = document.createElement('div');
+      controls.className = 'vh-message-actions';
+      const openMessage = (page, play) =>
+        open(id, page, !play).then((ok) => ok && play && submit(true)).catch(report);
+      controls.innerHTML = button('open', 'wave-square', '配音列表', '配音') +
+        button('play', 'play', '播放整楼层') + button('roles', 'sliders', '配音配置');
+      controls.querySelector('[data-act="open"]').className = 'vh-launch';
+      controls.onclick = (e) => {
+        const act = e.target.closest('button')?.dataset.act;
+        if (act) openMessage(act === 'roles' ? 'roles' : 'lines', act === 'play');
+      };
+      container.append(controls);
+    }
+    for (const old of m.querySelectorAll('.vh-inline')) old.remove();
+    if (!prefs?.inline || prefs.mode === 'book') continue;
+    const body = m.querySelector('.mes_text');
+    if (!body || body.querySelector('iframe, pre, details')) continue;
+    const blocks = [...body.querySelectorAll('p')].filter((p) => !p.querySelector('br, code, button'));
+    try {
+      for (const { block, index } of inlineMatches(message.mes, blocks.map((p) => p.textContent), prefs)) {
+        const control = document.createElement('button');
+        control.type = 'button';
+        control.className = 'vh-inline';
+        control.title = control.ariaLabel = '播放本句';
+        control.innerHTML = icon('play');
+        control.onclick = () => open(id, 'lines', false).then((ok) => ok && submit(true, index)).catch(report);
+        blocks[block].append(control);
+      }
+    } catch {
+      // A malformed user filter must not interfere with rendering chat.
+    }
+  }
+}
+function start() {
+  const c = context(),
+    events = c.eventTypes;
+  const launch = document.createElement('button');
+  launch.id = 'vh-open';
+  launch.className = 'menu_button menu_button_icon wide100p';
+  launch.innerHTML = icon('wave-square') + ' VoiceHub · 角色配音';
+  launch.onclick = () => open().catch(report);
+  document.querySelector('#extensions_settings2').prepend(launch);
+  if (location.port === '18081' && location.hostname === '127.0.0.1') {
+    const lab = launch.cloneNode(true);
+    lab.id = 'vh-lab';
+    lab.className = '';
+    lab.onclick = launch.onclick;
+    document.body.append(lab);
+  }
+  c.eventSource.on(events.CHAT_COMPLETION_PROMPT_READY, (data) => {
+    if (!prefs?.inject || !Array.isArray(data.chat)) return;
+    const dub = prefs.lang
+      ? `\n每句下一行附上该句的 ${prefs.lang} 翻译，格式为 @VOICE-${prefs.lang}: 译文。`
+      : '';
+    data.chat.splice(Math.max(0, data.chat.length - prefs.depth), 0, {
+      role: prefs.role,
+      content: prefs.prompt + dub,
+    });
+  });
+  for (const ev of [
+    events.CHAT_CHANGED,
+    events.MESSAGE_SWIPED,
+    events.MESSAGE_EDITED,
+    events.MESSAGE_DELETED,
+  ].filter(Boolean)) {
+    c.eventSource.on(ev, () => {
+      open.turn++;
+      resetPlayer();
+      dialog.close();
+      source = '';
+      setTimeout(decorate, 50);
+    });
+  }
+  c.eventSource.on(events.CHARACTER_MESSAGE_RENDERED, () => setTimeout(decorate, 0));
+  c.eventSource.on(events.MESSAGE_RECEIVED, (id, type) => {
+    const { chat, streamingProcessor: stream } = context(),
+      entry = chat[id];
+    if (
+      !prefs?.auto ||
+      type === 'first_message' ||
+      entry?.is_user ||
+      entry?.is_system ||
+      !entry?.mes ||
+      dialog.open ||
+      playing ||
+      busy ||
+      dirty
+    )
+      return;
+    if (stream && (!stream.isFinished || stream.isStopped || stream.abortController?.signal.aborted)) return;
+    open(+id, 'lines', false)
+      .then((ok) => ok && submit(false))
+      .catch(report);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && job && job.lines.some((l) => ['queued', 'running'].includes(l.status)))
+      poll(epoch, job.id).catch(report);
+  });
+  refresh().then(decorate).catch(report);
+}
+start();
