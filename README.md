@@ -1,4 +1,4 @@
-# VoiceHub 0.5
+# VoiceHub 0.6
 
 ## Git URL 安装
 
@@ -10,7 +10,13 @@
 | --- | --- |
 | MiniMax 官方 | 选择国内或国际站、模型，输入对应区域的 API Key，保存。点获取音色或在“角色”中输入音色 ID，保存角色方案后即可试听、配音。 |
 | IndexTTS 原版 | 输入已运行的 IndexTTS 完整合成 URL（以 `/v1/audio/speech` 结尾），选择服务端音色或手填文件名。此扩展不会运行模型。 |
-| Breeze / 三家第三方服务 | 填写支持浏览器 CORS 的服务商 URL、协议、模型 ID，按需输入密钥，角色页手填音色 ID。 |
+| Breeze、IndexTTS、MiniMax 第三方 | 填写支持浏览器 CORS 的服务商 URL、协议、模型 ID，按需输入密钥，角色页手填音色 ID。 |
+| CosyVoice 第三方 / 自建 | 填写支持 CORS 的 OpenAI 兼容合成 URL、模型 ID，按需输入 Key，角色页手填音色 ID。 |
+
+### CosyVoice
+
+- **阿里云百炼官方**：升级并加载 VoiceHub 的酒馆服务端插件，选「阿里云 · 北京」或「阿里云 · 新加坡」，填写该区域 API Key。使用工作空间专属域名时填写 Workspace ID，不填则使用区域共享域名。模型列表包含 `cosyvoice-v3-flash`、`cosyvoice-v3-plus`、`cosyvoice-v3.5-flash`、`cosyvoice-v3.5-plus` 和 `cosyvoice-v2`；可用性以区域和账号为准。先用 `cosyvoice-v3-flash` 和 `longanyang` 试听。v3.5 需填同模型的克隆或设计音色 ID，不提供系统音色。可用 ID 见 [官方音色列表](https://www.alibabacloud.com/help/en/model-studio/cosyvoice-voice-list)。
+- **自建 / 第三方**：选「OpenAI 兼容 / 自建」，填完整 `/v1/audio/speech` 风格 URL 和模型 ID，端点需返回 WAV。浏览器直连需 HTTPS 和 CORS；服务端模式需先登记 HTTPS 来源。开源 CosyVoice 原始 FastAPI 示例的 `/inference_sft` 和参考音频上传不是该协议，请使用兼容网关或现成的兼容服务。VoiceHub 不运行或训练模型。
 
 Breeze 官方接口当前不允许浏览器跨域请求；需安装下方服务端插件，或选支持 CORS 的第三方兼容接口。浏览器直连时，第三方和自建服务需允许酒馆页面的 Origin、相应方法和鉴权头。公网、手机或 HTTPS 酒馆请使用手机可访问的 HTTPS 服务地址；`127.0.0.1` 指正在打开网页的那台设备，不是 NAS。
 
@@ -21,7 +27,7 @@ Breeze 官方接口当前不允许浏览器跨域请求；需安装下方服务�
 以下以 SillyTavern 1.18.0 为基准。服务端插件使用同源 `/api/plugins/voice-hub`，复用酒馆登录与 CSRF，不监听新端口、不安装 npm 依赖，也不启动额外容器。**Git URL 只安装网页扩展**；服务端文件需由 NAS 管理员安装一次。网页扩展的 Git 更新不会自动执行服务端代码。
 
 1. 先备份酒馆配置和数据。确认 NAS 原 Compose 已持久挂载 `config`、`data` 和 `plugins`；都有挂载时不用编辑 Compose。安装前审核 `plugins` 内的其他代码，因为酒馆的服务端开关会一起启用这些插件。旧独立桥接使用同一插件 ID，迁移前须先停用旧桥接。
-2. 下载 GitHub Releases 的 `VoiceHub-0.5.0-server-plugin.zip`，解压到宿主现有 `plugins` 挂载源。也可用同版本仓库，把 `service/index.mjs`、`service/runtime.mjs`、`service/providers.mjs`、`service/endpoints.mjs` 复制到 `plugins/voice-hub`。目录最终是 `plugins/voice-hub/index.mjs`。不要把整个仓库、前端 `index.js` 或旧 `bridge/index.mjs` 放进此目录。
+2. 下载 GitHub Releases 的 `VoiceHub-0.6.0-server-plugin.zip`，解压到宿主现有 `plugins` 挂载源。也可用同版本仓库，把 `service/index.mjs`、`service/runtime.mjs`、`service/providers.mjs`、`service/endpoints.mjs`、`service/cosyvoice.mjs` 复制到 `plugins/voice-hub`。目录最终是 `plugins/voice-hub/index.mjs`。不要把整个仓库、前端 `index.js` 或旧 `bridge/index.mjs` 放进此目录。
 3. Breeze 和 MiniMax 官方 API 无需登记 URL。若使用原版 IndexTTS 或第三方服务，按下面的例子设置酒馆 `data` 挂载源下的 `_voicehub/config.json`；不存在该文件时仅启用官方云端目标。先确认酒馆容器的进程可读写 `_voicehub`，不要把这个目录暴露为网页资源：
 
 ```json
@@ -39,7 +45,7 @@ Breeze 官方接口当前不允许浏览器跨域请求；需安装下方服务�
 
 SQLite、缓存与加密密钥保存在 `data/_voicehub`；备份需纳入此目录并限制访问。浏览器直连、旧独立服务和内置插件各用不同的存储，不会自动迁移配置、密钥或缓存；初次切换需重新配置。原版 IndexTTS 播放器不受影响。
 
-以后仍使用原 Compose 流程拉取、重建酒馆，保留原挂载即可保留插件、配置与缓存。固定镜像标签仍需升级时主动修改；建议在独立实例验证目标酒馆版本。更新 VoiceHub 服务端时只替换上述四个文件再重启，不要覆盖 `data/_voicehub`。回退时移走 `plugins/voice-hub` 并还原原有插件开关，再重启；不删数据或登录配置。
+以后仍使用原 Compose 流程拉取、重建酒馆，保留原挂载即可保留插件、配置与缓存。固定镜像标签仍需升级时主动修改；建议在独立实例验证目标酒馆版本。更新 VoiceHub 服务端时只替换上述五个文件再重启，不要覆盖 `data/_voicehub`。回退时移走 `plugins/voice-hub` 并还原原有插件开关，再重启；不删数据或登录配置。
 
 ## 本机试用
 
@@ -50,7 +56,7 @@ SQLite、缓存与加密密钥保存在 `data/_voicehub`；备份需纳入此目
 1. “角色”：为当前角色卡和方案选择服务商、模型和音色。刷新音色库或手动输入音色 ID。切换供应商需重新选择音色。“导入原版”只预览并新增旧扩展当前角色卡中没有冲突的映射；原版按角色序号存储，请核对名字。文件名不等同于云端 ID。
 2. “设置”：GAL 识别 `[小夏|惊喜][0,0,0,0,0,0,0.8,0.2]|「你怎么来了？」`。配音语言只读取紧邻的 `@VOICE-JA: ...` 等行，不额外调用语言模型。听书模式按标点分句、使用旁白。可选注入只面向 Chat Completion 提示词事件。保存前检查正则。不要同时启用两个播放器的提示词和自动推理。
 3. “配音”：单句、整条或只预生成。播放时可关闭面板，使用浮窗。缓存键包含账号、服务版本、模型、音色、语速、台词和情绪。缓存默认 512 MiB、30 天；任务约 24 小时，面板恢复最近 12 个任务中的匹配项。缺失音色不会发给其他供应商。未知结果请先核对账单，停止不保证撤销上游费用。
-4. “服务商”：固定三套连接，管理员维护，普通用户共享已配置的服务额度；不要开放给不信任的账号。三家都可选择“第三方服务”，设置完整合成 URL 和协议。切换区域、协议或 URL 不会沿用旧密钥。IndexTTS 只保留“原版兼容 / 本地”和“第三方服务”。旧的已移除模式不再外连；需要管理员重新保存连接，再重新绑定旧音色。已保存配置不代表通过合成验证。
+4. “服务商”：四套连接由管理员维护，普通用户共享已配置的服务额度；不要开放给不信任的账号。每家都可设置兼容服务的完整 URL。切换区域、协议、工作空间或 URL 不会沿用旧密钥。IndexTTS 只保留“原版兼容 / 本地”和“第三方服务”。旧的已移除模式不再外连；需要管理员重新保存连接，再重新绑定旧音色。已保存配置不代表通过合成验证。
 5. “IndexTTS 原生推理”：配置生成时长倍率、情感强度和随机情绪参考。仅 IndexTTS 原版协议使用这些字段，不影响 MiniMax、Breeze 或任意 OpenAI 兼容接口。角色语速与播放器倍速、音量是独立设置。
 
 MiniMax [国内站](https://platform.minimax.cn/docs/api-reference/speech-t2a-http)与[国际站](https://platform.minimax.io/docs/api-reference/speech-t2a-http)的同步语音 API 下拉框均提供 `speech-2.8-hd`、`speech-2.8-turbo`、`speech-2.6-hd`、`speech-2.6-turbo`、`speech-02-hd`、`speech-02-turbo`、`speech-01-hd`、`speech-01-turbo`。默认仍为 `speech-2.8-turbo`，已有配置不自动切换。第三方连接可填写该服务商的模型 ID。
@@ -66,7 +72,7 @@ MiniMax [国内站](https://platform.minimax.cn/docs/api-reference/speech-t2a-ht
 | MiniMax 兼容 | 完整合成地址，例如 `/v1/t2a_v2`。Bearer Key，MiniMax 请求体和 Hex 音频 JSON。 |
 | Breeze 兼容 | 完整合成地址，例如 `/v1/text-to-speech/{voice_id}`。必须保留 `{voice_id}`；服务替换为当前音色 ID，附加 `output_format=mp3`，用 `xi-api-key`。 |
 | IndexTTS 兼容 | 完整合成地址，例如 `/v1/audio/speech`。原版 JSON，返回 WAV，按需使用 Bearer Key。 |
-| OpenAI 兼容 | 三家均可选。完整合成地址，POST `model`、`input`、`voice`、`speed`、`response_format:"wav"`，返回 WAV，可用 Bearer Key。 |
+| OpenAI 兼容 | 四家均可选。完整合成地址，POST `model`、`input`、`voice`、`speed`、`response_format:"wav"`，返回 WAV，可用 Bearer Key。 |
 
 第三方模式中在角色页手工填写服务商提供的音色 ID。使用 OpenAI 兼容模式时按服务商填写模型 ID；该协议不传八维情绪向量。未内置的专用协议不能只靠更换 URL 使用。
 
@@ -75,7 +81,7 @@ MiniMax [国内站](https://platform.minimax.cn/docs/api-reference/speech-t2a-ht
 以下测试不调用付费服务。先运行协议测试，再用仅启动酒馆的隔离 Compose 测试真实插件加载、登录、CSRF、账号隔离以及容器重建后缓存仍可读取：
 
 ```powershell
-node --test tests/embedded.test.mjs
+node --test tests/*.test.mjs
 docker compose -f tests/sillytavern-compose.yaml up -d
 docker compose -f tests/sillytavern-compose.yaml exec -T sillytavern node /voicehub-tests/sillytavern.mjs
 docker compose -f tests/sillytavern-compose.yaml up -d --force-recreate
@@ -117,8 +123,4 @@ docker compose -f compose.yaml -f "$VH_ROOT/compose.voicehub.yaml" up -d
 
 ## 独立扩展：文字生成监控
 
-在酒馆的“扩展 → 文字生成监控”开启记录，关闭弹窗即可继续使用酒馆。监控独立于 VoiceHub，可以通过 `compose.monitor.yaml` 单独挂载，无需语音服务、服务端插件或 API Key。实验室 Compose 已挂载两个扩展。
-
-仅记录本标签页 UTC 时间、可见性、在线状态、每秒至多一次的收流事件和酒馆的生成开始/停止/结束事件。关闭开关停止采集，已有记录可清空或导出。不记录提示词、对话、音频或密钥，也不会上传。日志保存在标签页会话中，刷新通常可恢复，关闭标签页可能丢失。在 iOS 挂起期间不能持续采样；切回后显示的后台间隔是浏览器事件间距，不是服务器推理时长。
-
-用测试聊天，在同一网络下比较前台和首字后切出 5 / 15 / 30 秒，分开测锁屏，再比较内外网和非流式。先等待再在另一设备只读核对保存结果。按 UTC 对照公网入口、酒馆和模型请求日志。1.18.0 的 `src/endpoints/backends/chat-completions.js` 部分路由遇到 socket close 会取消请求；`public/script.js` 的 `onFinishStreaming` 触发正常保存，而 `onErrorStreaming` 也可能发出消息事件。因此收到消息不证明保存成功。时间线只能帮助定位，不能证明断开原因。本扩展没有接管文字生成，不能保证锁屏后文字继续生成。
+监控已移到独立仓库 `https://github.com/wabisabi525/st-text-generation-monitor.git`。只用浏览器记录时独立安装网页扩展；需要由 NAS 管理员通过 SSH 排障时，可安装其服务端接收器，不依赖 VoiceHub。

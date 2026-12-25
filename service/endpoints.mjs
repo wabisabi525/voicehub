@@ -2,10 +2,11 @@ export const modes = {
   minimax: ['cn', 'global', 'third'],
   breeze: ['cloud', 'third'],
   index: ['original', 'third'],
+  cosyvoice: ['cn', 'global', 'third'],
 };
 export const protocols = ['native', 'openai'];
 export const routes = Object.freeze({
-  GET: /^\/(state|voices\/(index|breeze|minimax)|jobs\/[a-f0-9-]+(\/audio\/\d+)?)$/,
+  GET: /^\/(state|voices\/(index|breeze|minimax|cosyvoice)|jobs\/[a-f0-9-]+(\/audio\/\d+)?)$/,
   POST: /^\/(providers|settings|jobs|jobs\/[a-f0-9-]+\/cancel|cache\/clear)$/,
 });
 export const miniMaxModels = Object.freeze([
@@ -19,11 +20,29 @@ export const miniMaxModels = Object.freeze([
   'speech-01-turbo',
 ]);
 
+export const cosyVoiceModels = Object.freeze([
+  'cosyvoice-v3-flash',
+  'cosyvoice-v3-plus',
+  'cosyvoice-v3.5-flash',
+  'cosyvoice-v3.5-plus',
+  'cosyvoice-v2',
+]);
+
+export function cosyWorkspace(value) {
+  if (value == null || value === '') return '';
+  if (typeof value !== 'string' || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(value.trim()))
+    throw Error('Workspace ID 无效，请填写工作空间 ID，不要填写 URL');
+  return value.trim();
+}
+
 export function currentProfiles(saved, defaults) {
-  if (!saved || modes.index.includes(saved.index?.mode)) return saved || defaults;
+  const profiles = Object.fromEntries(
+    Object.entries(defaults).map(([id, profile]) => [id, saved?.[id] ?? profile]),
+  );
+  if (!saved?.index || modes.index.includes(saved.index.mode)) return profiles;
   // Removed modes must not forward their credentials or voice selections to another endpoint.
   return {
-    ...saved,
+    ...profiles,
     index: { ...defaults.index, version: (saved.index?.version || 0) + 1, migrationRequired: true },
   };
 }

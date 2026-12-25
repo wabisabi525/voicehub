@@ -1,0 +1,166 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout } from 'node:timers/promises';
+import { test } from 'node:test';
+import { createDirect } from '../direct.js';
+import { createDirectProviders } from '../direct-providers.js';
+import { cosyVoiceSamples, cosyVoiceURL, synthesiseCosyVoice } from '../service/cosyvoice.mjs';
+import { createVoiceHub } from '../service/runtime.mjs';
+import { wav } from './wav.mjs';
+
+const key = 'cosyvoice-fixture';
+const line = {
+  provider: 'cosyvoice', model: 'cosyvoice-v3.5-plus', text: 'Hello', voice: 'voice-id',
+  expression: 'Calm', speed: 1.1, speaker: 'Narrator',
+};
+
+class FixtureSocket extends EventTarget {
+  readyState = 0;
+  sent = [];
+  constructor({ waves = [wav()], failure } = {}) {
+    super();
+    this.waves = waves;
+    this.failure = failure;
+    queueMicrotask(() => {
+      if (this.readyState !== 0) return;
+      this.readyState = 1;
+      this.dispatchEvent(new Event('open'));
+    });
+  }
+  emit(payload) {
+    this.dispatchEvent(new MessageEvent('message', { data: payload }));
+  }
+  send(raw) {
+    const item = JSON.parse(raw);
+    this.sent.push(item);
+    const { action, task_id } = item.header;
+    const state = (event, extra) => this.emit(JSON.stringify({ header: { task_id, event, ...extra } }));
+    if (action === 'run-task') queueMicrotask(() => state('task-started'));
+    if (action === 'finish-task') queueMicrotask(() => {
+      if (this.readyState !== 1) return;
+      if (this.failure) return state('task-failed', { error_code: this.failure, error_message: key });
+      for (const wave of this.waves) this.emit(Uint8Array.from(wave).buffer);
+      state('task-finished');
+    });
+  }
+  close() {
+    this.readyState = 3;
+  }
+}
+
+test('official WebSocket routes, authentication, sequencing, rejection, cancellation', async () => {
+  assert.equal(cosyVoiceURL({ mode: 'cn' }), 'wss://dashscope.aliyuncs.com/api-ws/v1/inference');
+  assert.equal(cosyVoiceURL({ mode: 'global' }), 'wss://dashscope-intl.aliyuncs.com/api-ws/v1/inference');
+  assert.throws(() => cosyVoiceURL({ mode: 'global', workspace: 'alias.example' }), /Workspace ID/);
+  let socket;
+  const result = await synthesiseCosyVoice(line, { mode: 'global', workspace: 'llm-fixture', key }, {
+    openSocket(url, options) {
+      assert.equal(url, 'wss://llm-fixture.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/inference');
+      assert.equal(options.headers.Authorization, `Bearer ${key}`);
+      const bytes = wav();
+      return (socket = new FixtureSocket({ waves: [bytes.subarray(0, 160), bytes.subarray(160)] }));
+    },
+  });
+  assert.deepEqual(result, wav());
+  assert.equal(socket.readyState, 3);
+  assert.deepEqual(socket.sent.map(({ header }) => header.action), ['run-task', 'continue-task', 'finish-task']);
+  assert.equal(new Set(socket.sent.map(({ header }) => header.task_id)).size, 1);
+  assert.equal(socket.sent[0].payload.function, 'SpeechSynthesizer');
+  assert.equal(socket.sent[0].payload.model, 'cosyvoice-v3.5-plus');
+  assert.equal(socket.sent[0].payload.parameters.instruction, 'Calm');
+  assert.equal(socket.sent[0].payload.parameters.rate, 1.1);
+  assert.equal(socket.sent[1].payload.input.text, 'Hello');
+  assert.equal(cosyVoiceSamples({ model: 'cosyvoice-v3.5-plus' }).length, 0);
+  assert.equal(cosyVoiceSamples({ model: 'cosyvoice-v3-flash', mode: 'global' })[0].id, 'longanyang');
+  await assert.rejects(synthesiseCosyVoice(line, { mode: 'cn', key }, {
+    openSocket: () => new FixtureSocket({ failure: 'InvalidVoice' }),
+  }), (err) => /InvalidVoice/.test(err.message) && !err.message.includes(key));
+  await assert.rejects(synthesiseCosyVoice(line, { mode: 'cn', key }, {
+    openSocket: () => new FixtureSocket({ waves: [] }),
+  }), /未返回音频/);
+  const controller = new AbortController();
+  const aborting = synthesiseCosyVoice(line, { mode: 'cn', key }, {
+    signal: controller.signal,
+    openSocket: () => (socket = new FixtureSocket()),
+  });
+  controller.abort();
+  await assert.rejects(aborting, /已停止/);
+  assert.equal(socket.readyState, 3);
+});
+
+test('runtime saves CosyVoice separately and rotates credentials on workspace changes', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'vh-cosy-'));
+  const calls = [];
+  const hub = createVoiceHub({
+    directory,
+    embedded: true,
+    openSocket: (url) => {
+      calls.push(url);
+      return new FixtureSocket();
+    },
+  });
+  const req = (url, body, admin = true) => hub.dispatch({
+    url, method: body ? 'POST' : 'GET', body, account: 'cosy-test', admin,
+  });
+  try {
+    const original = (await req('/state')).value.profiles;
+    const port = { id: 'cosyvoice', mode: 'cn', model: line.model, key, workspace: 'llm-first' };
+    assert.equal((await req('/providers', port, false)).status, 403);
+    assert.equal((await req('/providers', { ...port, workspace: 'bad.example' })).status, 400);
+    assert.equal((await req('/providers', { ...port, mode: 'third', protocol: 'native' })).status, 400);
+    assert.equal((await req('/providers', port)).status, 200);
+    const state = (await req('/state')).value.profiles;
+    assert.equal(state.cosyvoice.keyPresent, true);
+    assert.equal(state.cosyvoice.workspace, 'llm-first');
+    assert.equal(JSON.stringify(state).includes(key), false);
+    for (const id of ['breeze', 'minimax', 'index']) assert.deepEqual(state[id], original[id]);
+    const job = await req('/jobs', { requestId: 'cosy', card: 'test', revision: 'one', segments: [line] });
+    assert.equal(job.status, 202);
+    const path = `/jobs/${job.value.id}/audio/0`;
+    for (let i = 0; i < 50; i++) {
+      const res = await req(path);
+      if (res.type) {
+        assert.deepEqual(res.bytes, wav());
+        break;
+      }
+      assert.ok(i < 49, 'CosyVoice audio missing');
+      await setTimeout(10);
+    }
+    assert.match(calls[0], /llm-first\.cn-beijing/);
+    const rotated = await req('/providers', { ...port, workspace: 'llm-second', key: undefined });
+    assert.equal(rotated.value.cosyvoice.keyPresent, false);
+  } finally {
+    await hub.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('browser direct CosyVoice only allows OpenAI-compatible endpoints', async () => {
+  const storage = { getItem: () => null, setItem() {} };
+  const adapters = createDirectProviders({
+    request: async (url, opts) => {
+      assert.equal(url, 'https://cosy.example/v1/audio/speech');
+      assert.equal(opts.headers.authorization, `Bearer ${key}`);
+      assert.deepEqual(JSON.parse(opts.body), {
+        model: 'custom', input: 'Hello', voice: 'voice-id', speed: 1.1, response_format: 'wav',
+      });
+      return new Response(wav());
+    },
+  });
+  const direct = createDirect(storage, { secure: true, pageProtocol: 'https:', adapters });
+  const third = { id: 'cosyvoice', mode: 'third', protocol: 'openai', model: 'custom', key,
+    url: 'https://cosy.example/v1/audio/speech' };
+  await assert.rejects(direct.api('providers', { ...third, mode: 'cn' }));
+  await assert.rejects(direct.api('providers', { ...third, protocol: 'native' }));
+  const state = await direct.api('providers', third);
+  assert.equal(state.cosyvoice.configured, true);
+  await direct.api('jobs', { requestId: 'direct', card: 'test', revision: 'one', segments: [line] });
+  for (let i = 0; i < 50; i++) {
+    if (direct.audio('direct', 0)) break;
+    assert.ok(i < 49, 'browser audio missing');
+    await setTimeout(10);
+  }
+  assert.equal(direct.audio('direct', 0).type, 'audio/wav');
+});

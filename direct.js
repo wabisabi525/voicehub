@@ -5,8 +5,12 @@ const defaults = {
   minimax: { mode: 'cn', model: 'speech-2.8-turbo' },
   breeze: { mode: 'cloud', model: 'breeze-tts-2' },
   index: { mode: 'original', model: 'index-tts2' },
+  cosyvoice: { mode: 'third', model: 'CosyVoice3', protocol: 'openai' },
 };
-const modes = { minimax: ['cn', 'global', 'third'], breeze: ['cloud', 'third'], index: ['original', 'third'] };
+const modes = {
+  minimax: ['cn', 'global', 'third'], breeze: ['cloud', 'third'],
+  index: ['original', 'third'], cosyvoice: ['third'],
+};
 const active = (job) => job.lines.some((line) => ['queued', 'running'].includes(line.status));
 const cacheLimit = 32 * 1024 ** 2;
 
@@ -22,7 +26,7 @@ export function createDirect(accountStorage, { adapters = createDirectProviders(
   const profiles = structuredClone(defaults);
   for (const id of Object.keys(profiles)) {
     const p = saved.profiles?.[id];
-    if (p && modes[id].includes(p.mode)) {
+    if (p && modes[id].includes(p.mode) && (id !== 'cosyvoice' || p.protocol === 'openai')) {
       const { mode, model, url, protocol, version } = p;
       profiles[id] = { mode, model, url, protocol, version };
     }
@@ -76,7 +80,8 @@ export function createDirect(accountStorage, { adapters = createDirectProviders(
     const model = data.model.trim();
     if (id === 'minimax' && mode !== 'third' && !miniMaxModels.includes(model)) throw Error('请选择官方 MiniMax 模型');
     const protocol = mode === 'third' ? data.protocol : undefined;
-    if (mode === 'third' && !['native', 'openai'].includes(protocol)) throw Error('不支持该协议');
+    if (mode === 'third' && (!['native', 'openai'].includes(protocol) || (id === 'cosyvoice' && protocol !== 'openai')))
+      throw Error('不支持该协议');
     const url = usesURL(mode) ? directURL(data.url, id, mode, protocol, pageProtocol) : undefined;
     const prev = profiles[id];
     const sameTarget = prev.mode === mode && prev.url === url && prev.protocol === protocol;

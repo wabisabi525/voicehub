@@ -109,6 +109,7 @@ export function createDirectProviders({ request = fetch } = {}) {
     if (custom && p.protocol === 'openai') {
       return call(custom, key, { model, input: text, voice, speed, response_format: 'wav' }, 'wav', signal);
     }
+    if (provider === 'cosyvoice') throw Error('官方 CosyVoice 需要 VoiceHub 酒馆服务端插件');
     if (provider === 'minimax') {
       const data = await call(custom || mini(p.mode) + '/v1/t2a_v2', key, {
         model, text, stream: false, output_format: 'hex',

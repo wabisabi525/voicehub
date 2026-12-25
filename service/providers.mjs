@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
 import { originalEndpoint, thirdEndpoint } from './endpoints.mjs';
+import { cosyVoiceSamples, synthesiseCosyVoice } from './cosyvoice.mjs';
 
 const mini = (region) => (region === 'cn' ? 'https://api.minimax.cn' : 'https://api.minimax.io');
 const breeze = 'https://api.breeze.blue/v1';
@@ -59,7 +60,7 @@ export function payload(line) {
   };
 }
 
-export function providers({ mock, endpoint, allowedOrigins = [], request = fetch, fixtures = '/fixtures' }) {
+export function providers({ mock, endpoint, allowedOrigins = [], request = fetch, fixtures = '/fixtures', openSocket }) {
   async function call(url, key, body, kind = 'bearer', signal) {
     if (mock) failure('模拟环境禁止外连');
     const headers = { 'content-type': 'application/json' };
@@ -112,6 +113,7 @@ export function providers({ mock, endpoint, allowedOrigins = [], request = fetch
         { id: 'lin', name: '林深' },
       ];
     if (p.mode === 'third') failure('第三方接口请手动填写音色 ID');
+    if (id === 'cosyvoice') return cosyVoiceSamples(p);
     let rows;
     if (id === 'minimax') {
       const d = await call(mini(p.mode) + '/v1/get_voice', p.key, { voice_type: 'all' });
@@ -145,6 +147,10 @@ export function providers({ mock, endpoint, allowedOrigins = [], request = fetch
     if (custom && p.protocol === 'openai') {
       const { model, text: input, voice, speed } = line;
       return call(custom, p.key, { model, input, voice, speed, response_format: 'wav' }, 'wav', signal);
+    }
+    if (line.provider === 'cosyvoice') {
+      if (custom) failure('未设置受支持的 CosyVoice 协议');
+      return audio(await synthesiseCosyVoice(line, p, { signal, openSocket }));
     }
     if (line.provider === 'minimax') {
       const d = await call(custom || mini(p.mode) + '/v1/t2a_v2', p.key, body, 'bearer', signal);

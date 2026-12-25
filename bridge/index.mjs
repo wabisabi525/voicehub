@@ -6,7 +6,7 @@ export const info = {
   description: 'Authenticated speech jobs for SillyTavern',
 };
 const paths = {
-  GET: /^\/(state|voices\/(index|breeze|minimax)|jobs\/[a-f0-9-]+(\/audio\/\d+)?)$/,
+  GET: /^\/(state|voices\/(index|breeze|minimax|cosyvoice)|jobs\/[a-f0-9-]+(\/audio\/\d+)?)$/,
   POST: /^\/(providers|settings|jobs|jobs\/[a-f0-9-]+\/cancel|cache\/clear)$/,
 };
 export async function init(router) {

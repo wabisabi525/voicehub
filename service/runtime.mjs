@@ -3,7 +3,9 @@ import { writeFileSync, readFileSync, mkdirSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { providers } from './providers.mjs';
-import { modes, protocols, thirdEndpoint, currentProfiles, miniMaxModels } from './endpoints.mjs';
+import {
+  modes, protocols, thirdEndpoint, currentProfiles, miniMaxModels, cosyVoiceModels, cosyWorkspace,
+} from './endpoints.mjs';
 
 export function createVoiceHub({
   directory,
@@ -12,6 +14,7 @@ export function createVoiceHub({
   allowedOrigins = [],
   cacheMB = 512,
   request,
+  openSocket,
   fixtures,
   embedded = false,
 }) {
@@ -35,7 +38,7 @@ export function createVoiceHub({
     c.setAuthTag(b.slice(-16));
     return JSON.parse(Buffer.concat([c.update(b.slice(12, -16)), c.final()]).toString());
   }
-  const provider = providers({ mock, endpoint, allowedOrigins, request, fixtures });
+  const provider = providers({ mock, endpoint, allowedOrigins, request, fixtures, openSocket });
   const db = new DatabaseSync(join(directory, (mock ? 'mock' : 'live') + '.sqlite'));
   db.exec(`PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS records (account TEXT, name TEXT, value BLOB, PRIMARY KEY(account,name));
@@ -51,6 +54,7 @@ CREATE TABLE IF NOT EXISTS cache (account TEXT, hash TEXT, touched INTEGER, mime
     minimax: { mode: 'cn', model: 'speech-2.8-turbo' },
     breeze: { mode: 'cloud', model: 'breeze-tts-2' },
     index: { mode: 'original', model: 'index-tts2' },
+    cosyvoice: { mode: 'cn', model: cosyVoiceModels[0] },
   };
   if (embedded) {
     // Never send an existing key to a new operator-configured IndexTTS target.
@@ -74,12 +78,14 @@ CREATE TABLE IF NOT EXISTS cache (account TEXT, hash TEXT, touched INTEGER, mime
   };
   const publicConfigs = (admin) =>
     Object.fromEntries(
-      Object.entries(configs()).map(([id, { key, url, ...p }]) => [
+      Object.entries(configs()).map(([id, { key, url, workspace, ...p }]) => [
         id,
         {
           ...p,
           ...(id === 'minimax' ? { modelOptions: miniMaxModels } : {}),
+          ...(id === 'cosyvoice' ? { modelOptions: cosyVoiceModels } : {}),
           ...(admin && url ? { url } : {}),
+          ...(admin && workspace ? { workspace } : {}),
           ...(embedded ? { keyPresent: !!key } : {}),
           configured:
             !p.migrationRequired &&
@@ -245,6 +251,7 @@ CREATE TABLE IF NOT EXISTS cache (account TEXT, hash TEXT, touched INTEGER, mime
     if (
       model !== p.model &&
       !(id === 'minimax' && miniMaxModels.includes(model)) &&
+      !(id === 'cosyvoice' && cosyVoiceModels.includes(model)) &&
       !(id === 'breeze' && /^breeze-tts-2(-multilingual)?$/.test(model))
     )
       unsafe('模型不匹配');
@@ -320,7 +327,8 @@ CREATE TABLE IF NOT EXISTS cache (account TEXT, hash TEXT, touched INTEGER, mime
         const prev = ps[id];
         let target = {};
         if (b.mode === 'third') {
-          if (!protocols.includes(b.protocol)) unsafe('不支持该协议');
+          if (!protocols.includes(b.protocol) || (id === 'cosyvoice' && b.protocol !== 'openai'))
+            unsafe('不支持该协议');
           try {
             target = {
               protocol: b.protocol,
@@ -329,9 +337,16 @@ CREATE TABLE IF NOT EXISTS cache (account TEXT, hash TEXT, touched INTEGER, mime
           } catch (e) {
             unsafe(e.message);
           }
+        } else if (id === 'cosyvoice') {
+          try {
+            target.workspace = cosyWorkspace(b.workspace);
+          } catch (e) {
+            unsafe(e.message);
+          }
         }
         const unchanged =
-          prev.mode === b.mode && prev.url === target.url && prev.protocol === target.protocol;
+          prev.mode === b.mode && prev.url === target.url && prev.protocol === target.protocol &&
+          (prev.workspace || '') === (target.workspace || '');
         const model = str(b.model);
         if (
           id === 'minimax' &&
@@ -340,6 +355,8 @@ CREATE TABLE IF NOT EXISTS cache (account TEXT, hash TEXT, touched INTEGER, mime
           !(unchanged && prev.model === model)
         )
           unsafe('该模型不在 MiniMax 官方同步语音 API 的可选列表中');
+        if (id === 'cosyvoice' && b.mode !== 'third' && !cosyVoiceModels.includes(model))
+          unsafe('请选择受支持的 CosyVoice 官方模型');
         const key = b.clear ? '' : b.key ? str(b.key, 512) : unchanged ? prev.key : '';
         ps[id] = {
           ...target,
