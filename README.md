@@ -1,8 +1,10 @@
-# VoiceHub 0.6
+# VoiceHub 0.6.1
 
 ## Git URL 安装
 
 在 SillyTavern 的扩展管理中选择“安装扩展”，输入 `https://github.com/wabisabi525/voicehub.git`。已安装时选择更新再刷新，不用重复安装。不要同时手动挂载一份前端，否则会加载两次。无需卸载原版 IndexTTS 播放器。
+
+从 0.6.1 起，HTTP 酒馆页面也可直接填写并保存 API Key，无需修改 Docker Compose 或重装已有服务端插件。这只改变酒馆页面的限制，不改变语音服务商 URL 的校验。仅在可信内网使用 HTTP，公网仍请使用 HTTPS。
 
 0.5 新增酒馆内置服务端插件。需要用 Breeze 官方、希望跨设备共享配置，或供应商不支持 CORS 时，使用下方的服务端安装方式，不必运行额外的 VoiceHub 容器。没有服务端接口时，前端仍自动进入「浏览器直连」。已有独立桥接的实例可以继续使用，不要同时装两个 `voice-hub` 服务端插件。
 
@@ -20,14 +22,14 @@
 
 Breeze 官方接口当前不允许浏览器跨域请求；需安装下方服务端插件，或选支持 CORS 的第三方兼容接口。浏览器直连时，第三方和自建服务需允许酒馆页面的 Origin、相应方法和鉴权头。公网、手机或 HTTPS 酒馆请使用手机可访问的 HTTPS 服务地址；`127.0.0.1` 指正在打开网页的那台设备，不是 NAS。
 
-直连向选定的服务商发送待朗读文本。地址、模型和角色映射可保存到酒馆账号；API Key 只在当前页面内存中，刷新后需重新输入，不会上传到酒馆或保存入浏览器存储。音频和任务也只保留在当前页面，不跨设备、不保证切后台继续。请通过 HTTPS 或本机回环使用 API Key。
+直连向选定的服务商发送待朗读文本。地址、模型和角色映射可保存到酒馆账号；API Key 只在当前页面内存中，刷新后需重新输入，不会上传到酒馆或保存入浏览器存储。音频和任务也只保留在当前页面，不跨设备、不保证切后台继续。
 
 ## NAS：酒馆服务端插件
 
 以下以 SillyTavern 1.18.0 为基准。服务端插件使用同源 `/api/plugins/voice-hub`，复用酒馆登录与 CSRF，不监听新端口、不安装 npm 依赖，也不启动额外容器。**Git URL 只安装网页扩展**；服务端文件需由 NAS 管理员安装一次。网页扩展的 Git 更新不会自动执行服务端代码。
 
 1. 先备份酒馆配置和数据。确认 NAS 原 Compose 已持久挂载 `config`、`data` 和 `plugins`；都有挂载时不用编辑 Compose。安装前审核 `plugins` 内的其他代码，因为酒馆的服务端开关会一起启用这些插件。旧独立桥接使用同一插件 ID，迁移前须先停用旧桥接。
-2. 下载 GitHub Releases 的 `VoiceHub-0.6.0-server-plugin.zip`，解压到宿主现有 `plugins` 挂载源。也可用同版本仓库，把 `service/index.mjs`、`service/runtime.mjs`、`service/providers.mjs`、`service/endpoints.mjs`、`service/cosyvoice.mjs` 复制到 `plugins/voice-hub`。目录最终是 `plugins/voice-hub/index.mjs`。不要把整个仓库、前端 `index.js` 或旧 `bridge/index.mjs` 放进此目录。
+2. 下载 GitHub Releases 的 `VoiceHub-0.6.1-server-plugin.zip`，解压到宿主现有 `plugins` 挂载源。也可用同版本仓库，把 `service/index.mjs`、`service/runtime.mjs`、`service/providers.mjs`、`service/endpoints.mjs`、`service/cosyvoice.mjs` 复制到 `plugins/voice-hub`。目录最终是 `plugins/voice-hub/index.mjs`。不要把整个仓库、前端 `index.js` 或旧 `bridge/index.mjs` 放进此目录。
 3. Breeze 和 MiniMax 官方 API 无需登记 URL。若使用原版 IndexTTS 或第三方服务，按下面的例子设置酒馆 `data` 挂载源下的 `_voicehub/config.json`；不存在该文件时仅启用官方云端目标。先确认酒馆容器的进程可读写 `_voicehub`，不要把这个目录暴露为网页资源：
 
 ```json
@@ -41,7 +43,7 @@ Breeze 官方接口当前不允许浏览器跨域请求；需安装下方服务�
 删除不用的示例项。`thirdPartyOrigins` 只登记信任的 HTTPS 来源（含非默认端口，不含路径）；之后才在 VoiceHub 面板保存完整第三方合成 URL。`indexEndpoint` 是信任的完整原版合成路径，可为容器能访问的 NAS 内网 HTTP 地址。容器里的 `127.0.0.1` 是容器自身，不是 NAS 宿主。更换原版地址会清除该连接的旧密钥。修改此文件后需重启酒馆。
 
 4. 保留酒馆账号登录（`enableUserAccounts: true`）和现有认证设置，在酒馆 `config.yaml` 启用 `enableServerPlugins: true`。建议关闭 `enableServerPluginsAutoUpdate`，审查版本后手动更新。使用原 Compose 项目重启 `sillytavern`，不用切换镜像、服务名或文件组合。更新或安装 Git 网页扩展，再刷新，面板顶部显示「酒馆服务端」即已接上。若仍显示「浏览器直连」，检查 NAS 容器日志中的插件加载信息、文件路径和配置。
-5. 登录后由管理员在「服务商」设置 API Key。Breeze 选「官方云端」，MiniMax 选国内或国际站。原版 IndexTTS 既有音色可获取或手填；第三方按下方协议表填写，音色 ID 手填。绑定角色后用短句试听。服务端模式的连接设置由全站管理员管理、可信账号共享额度；角色配置和音频按账号隔离。通过 HTTPS 保存密钥，密钥不会随状态接口回传。此插件**不包含任何 IndexTTS 模型或推理服务**，仍需一个可用的自建或托管端点。
+5. 登录后由管理员在「服务商」设置 API Key。Breeze 选「官方云端」，MiniMax 选国内或国际站。原版 IndexTTS 既有音色可获取或手填；第三方按下方协议表填写，音色 ID 手填。绑定角色后用短句试听。服务端模式的连接设置由全站管理员管理、可信账号共享额度；角色配置和音频按账号隔离。HTTP 酒馆会将密钥经未加密的连接发送给酒馆；公网请通过 HTTPS 配置。密钥不会随状态接口回传。此插件**不包含任何 IndexTTS 模型或推理服务**，仍需一个可用的自建或托管端点。
 
 SQLite、缓存与加密密钥保存在 `data/_voicehub`；备份需纳入此目录并限制访问。浏览器直连、旧独立服务和内置插件各用不同的存储，不会自动迁移配置、密钥或缓存；初次切换需重新配置。原版 IndexTTS 播放器不受影响。
 

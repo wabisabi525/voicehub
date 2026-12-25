@@ -316,6 +316,7 @@ function render() {
       ${!state.direct && state.admin && provider === 'cosyvoice' ? `<div id="vh-workspace-fields" ${p.mode === 'third' ? 'hidden' : ''}><label>Workspace ID（可选）<input id="vh-workspace" maxlength="63" autocomplete="off" value="${esc(p.workspace)}"></label></div>` : ''}
       ${providerModelFields(p)}
       <label>${state.direct ? 'API Key（仅本页）' : 'API Key'}<input type="password" autocomplete="new-password" id="vh-key" ${state.mock ? 'disabled' : ''} placeholder="${state.mock ? '模拟环境 · 无需密钥' : (p.keyPresent ?? p.configured) ? '已配置 · 留空不变' : '未配置'}"></label>
+      ${state.admin && !state.mock && location.protocol === 'http:' && !globalThis.isSecureContext ? '<p>当前酒馆页面未加密。仅在可信内网配置密钥，公网请使用 HTTPS。</p>' : ''}
       <div class="vh-row">${button('connect', 'floppy-disk', '保存连接', '保存连接')}${state.mock ? '' : button('clear-key', 'key', '清除密钥')}</div></fieldset>
       ${state.direct && provider === 'breeze' && p.mode === 'cloud' ? '<p>Breeze 官方接口需要 VoiceHub 酒馆服务端插件，或改用支持 CORS 的第三方接口。</p>' : ''}
       ${state.embedded && provider === 'index' && p.mode === 'original' && !p.configured ? '<p>未配置原版 IndexTTS 合成 URL。</p>' : ''}
@@ -606,8 +607,6 @@ async function action(code) {
     const p = state.profiles[provider],
       mode = $('#vh-mode').value;
     const key = $('#vh-key').value;
-    if (state.embedded && key.trim() && !globalThis.isSecureContext)
-      throw Error('请通过 HTTPS 酒馆页面保存 API Key');
     const url = mode === 'third' ? $('#vh-url').value.trim() :
       state.direct && mode === 'original' ? $('#vh-index-url').value.trim() : undefined;
     const protocol = mode === 'third' ? $('#vh-protocol').value : undefined;

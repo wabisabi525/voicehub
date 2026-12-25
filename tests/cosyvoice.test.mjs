@@ -137,8 +137,9 @@ test('runtime saves CosyVoice separately and rotates credentials on workspace ch
   }
 });
 
-test('browser direct CosyVoice only allows OpenAI-compatible endpoints', async () => {
-  const storage = { getItem: () => null, setItem() {} };
+test('browser direct CosyVoice accepts a key on HTTP without persisting it or relaxing endpoint checks', async () => {
+  let stored;
+  const storage = { getItem: () => stored ?? null, setItem: (_name, value) => { stored = value; } };
   const adapters = createDirectProviders({
     request: async (url, opts) => {
       assert.equal(url, 'https://cosy.example/v1/audio/speech');
@@ -149,13 +150,20 @@ test('browser direct CosyVoice only allows OpenAI-compatible endpoints', async (
       return new Response(wav());
     },
   });
-  const direct = createDirect(storage, { secure: true, pageProtocol: 'https:', adapters });
+  const direct = createDirect(storage, { pageProtocol: 'http:', adapters });
   const third = { id: 'cosyvoice', mode: 'third', protocol: 'openai', model: 'custom', key,
     url: 'https://cosy.example/v1/audio/speech' };
   await assert.rejects(direct.api('providers', { ...third, mode: 'cn' }));
   await assert.rejects(direct.api('providers', { ...third, protocol: 'native' }));
+  await assert.rejects(direct.api('providers', { ...third, url: third.url.replace('https:', 'http:') }), /HTTPS/);
+  await assert.rejects(direct.api('providers', { ...third, key: 'x'.repeat(513) }), /API Key/);
   const state = await direct.api('providers', third);
   assert.equal(state.cosyvoice.configured, true);
+  assert.equal(state.cosyvoice.keyPresent, true);
+  assert.equal(JSON.stringify(state).includes(key), false);
+  assert.equal(stored.includes(key), false);
+  const reloaded = createDirect(storage, { pageProtocol: 'http:', adapters });
+  assert.equal((await reloaded.api('state')).profiles.cosyvoice.keyPresent, false);
   await direct.api('jobs', { requestId: 'direct', card: 'test', revision: 'one', segments: [line] });
   for (let i = 0; i < 50; i++) {
     if (direct.audio('direct', 0)) break;

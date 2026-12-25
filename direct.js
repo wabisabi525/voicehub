@@ -14,8 +14,7 @@ const modes = {
 const active = (job) => job.lines.some((line) => ['queued', 'running'].includes(line.status));
 const cacheLimit = 32 * 1024 ** 2;
 
-export function createDirect(accountStorage, { adapters = createDirectProviders(), pageProtocol = location.protocol,
-  secure = globalThis.isSecureContext } = {}) {
+export function createDirect(accountStorage, { adapters = createDirectProviders(), pageProtocol = location.protocol } = {}) {
   let saved;
   try {
     saved = JSON.parse(accountStorage.getItem(storeKey) || '{}') || {};
@@ -86,8 +85,7 @@ export function createDirect(accountStorage, { adapters = createDirectProviders(
     const prev = profiles[id];
     const sameTarget = prev.mode === mode && prev.url === url && prev.protocol === protocol;
     const entered = data.key?.trim();
-    if (entered && (!secure || !clean(entered, 512)))
-      throw Error(!secure ? '请在 HTTPS 酒馆页面或本机回环地址输入 API Key' : 'API Key 过长');
+    if (entered && !clean(entered, 512)) throw Error('API Key 过长');
     if (!sameTarget || data.clear) keys.delete(id);
     if (entered && !data.clear) keys.set(id, entered);
     for (const job of jobs.values()) if (active(job) && job.lines.some((l) => l.provider === id)) cancel(job);
