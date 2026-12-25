@@ -1,8 +1,20 @@
-# VoiceHub 0.3
+# VoiceHub 0.4
 
 ## Git URL 安装
 
-在 SillyTavern 的扩展管理中选择“安装扩展”，输入 `https://github.com/wabisabi525/voicehub.git`。仓库根目录的 `manifest.json` 是前端入口。此步骤只安装前端；NAS 仍须部署下面的桥接插件和独立语音服务。不要同时手动挂载一份前端，否则会加载两次。同名目录已存在时，应先确认是 Git 安装还是旧版只读挂载；不要卸载原版 IndexTTS 播放器。
+在 SillyTavern 的扩展管理中选择“安装扩展”，输入 `https://github.com/wabisabi525/voicehub.git`。已安装时选择更新再刷新，不用重复安装。不要同时手动挂载一份前端，否则会加载两次。无需卸载原版 IndexTTS 播放器。
+
+从 0.4 起，没有 VoiceHub 桥接接口时，扩展会自动进入「浏览器直连」，不用安装 VoiceHub 后端、不用改 Compose。已有桥接的实例继续使用原来的配置和缓存。
+
+| 接入方式 | 浏览器直连配置 |
+| --- | --- |
+| MiniMax 官方 | 选择国内或国际站、模型，输入对应区域的 API Key，保存。点获取音色或在“角色”中输入音色 ID，保存角色方案后即可试听、配音。 |
+| IndexTTS 原版 | 输入已运行的 IndexTTS 完整合成 URL（以 `/v1/audio/speech` 结尾），选择服务端音色或手填文件名。此扩展不会运行模型。 |
+| Breeze / 三家第三方服务 | 填写支持浏览器 CORS 的服务商 URL、协议、模型 ID，按需输入密钥，角色页手填音色 ID。 |
+
+Breeze 官方接口当前不允许浏览器跨域请求；须选支持 CORS 的第三方兼容接口，或继续使用可选的服务端模式。第三方和自建服务需允许酒馆页面的 Origin、相应方法和鉴权头。公网、手机或 HTTPS 酒馆请使用手机可访问的 HTTPS 服务地址；`127.0.0.1` 指正在打开网页的那台设备，不是 NAS。
+
+直连向选定的服务商发送待朗读文本。地址、模型和角色映射可保存到酒馆账号；API Key 只在当前页面内存中，刷新后需重新输入，不会上传到酒馆或保存入浏览器存储。音频和任务也只保留在当前页面，不跨设备、不保证切后台继续。请通过 HTTPS 或本机回环使用 API Key。
 
 ## 本机试用
 
@@ -22,7 +34,7 @@ MiniMax [国内站](https://platform.minimax.cn/docs/api-reference/speech-t2a-ht
 
 ## 第三方语音 URL
 
-正式环境先在 `VH_THIRD_PARTY_ORIGINS` 中登记可信 HTTPS 来源，如 `https://tts.example.org,https://speech.example.org:8443`，然后重建语音服务以应用环境变量。仅登记供应商的稳定域名，不允许用户自行管理此列表。服务拒绝未登记的来源、含凭据或查询串的 URL 及重定向。模拟环境接受有效 HTTPS URL，但不会外连或保存密钥。
+浏览器直连无需设置 `VH_THIRD_PARTY_ORIGINS`，但目标必须支持 CORS。可选的服务端模式先在 `VH_THIRD_PARTY_ORIGINS` 中登记可信 HTTPS 来源，如 `https://tts.example.org,https://speech.example.org:8443`，然后重建语音服务。仅登记供应商的稳定域名，不允许用户自行管理此列表。服务拒绝未登记的来源、含凭据或查询串的 URL 及重定向。模拟环境接受有效 HTTPS URL，但不会外连或保存密钥。
 
 | 协议 | URL 及格式 |
 | --- | --- |
@@ -40,12 +52,12 @@ MiniMax [国内站](https://platform.minimax.cn/docs/api-reference/speech-t2a-ht
 ```powershell
 npm test
 node tests/lab.js
-node tests/browser.js
+npm run browser
 ```
 
 后两项依次运行，目标仅限 18081 的初始模拟实验室。lab.js 创建一个随机命名的临时测试用户，结束时仅注销该测试用户；browser.js 使用独立浏览器上下文和内存消息并保存测试设置。若手动改过模拟默认方案，请在独立测试卷上复测。截图在 artifacts/。停止实验室：`docker compose stop`。同版重建：`docker compose up -d --force-recreate --wait`，不加清卷参数。
 
-## NAS 部署
+## 可选：NAS 服务端部署
 
 运行单元：Git URL 安装的酒馆前端、`bridge/` 同源服务端插件、`service/` 独立 Node 服务。部署时不需要 npm 开发依赖。前端使用宿主的 Font Awesome 和 SillyTavern 上下文。协议参考 [IndexTTS Player](https://github.com/bronie-honkai/st-indextts-player) 2.1.5；保留原版，无需覆盖或卸载。
 

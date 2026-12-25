@@ -1,8 +1,10 @@
 import { demo, filters, parse, prompt, inlineMatches } from './parser.js';
+import { createDirect } from './direct.js';
+import { miniMaxModels } from './direct-providers.js';
 const context = () => window.SillyTavern.getContext();
 const names = { minimax: 'MiniMax', breeze: 'Breeze', index: 'IndexTTS' };
 const models = {
-  minimax: ['speech-2.8-turbo', 'speech-2.8-hd', 'speech-2.6-turbo', 'speech-2.6-hd'],
+  minimax: miniMaxModels,
   breeze: ['breeze-tts-2', 'breeze-tts-2-multilingual'],
   index: ['index-tts2'],
 };
@@ -42,14 +44,22 @@ const icon = (key) => `<i class="fa-solid fa-${key}" aria-hidden="true"></i>`;
 const button = (act, key, label, text = '') =>
   `<button type="button" data-act="${act}" title="${label}" aria-label="${label}">${icon(key)}${text ? ` ${text}` : ''}</button>`;
 const base = '/api/plugins/voice-hub/';
+let direct = null;
+let bridgeFound = false;
 async function api(path, data) {
+  if (direct) return direct.api(path, data);
   const r = await fetch(base + path, {
     cache: 'no-store',
     ...(data ? { method: 'POST', headers: context().getRequestHeaders(), body: JSON.stringify(data) } : {}),
   });
-  if (path === 'state' && r.status === 404) throw Error('请先部署 VoiceHub 服务及酒馆桥接插件');
+  if (path === 'state' && r.status === 404 && !bridgeFound) {
+    direct ??= createDirect(context().accountStorage);
+    return direct.api(path, data);
+  }
   if (!r.ok) throw Error((await r.json().catch(() => ({}))).error || `VoiceHub HTTP ${r.status}`);
-  return r.json();
+  const value = await r.json();
+  if (path === 'state') bridgeFound = true;
+  return value;
 }
 const dialog = document.createElement('dialog');
 dialog.id = 'vh-panel';
@@ -66,6 +76,26 @@ dock.innerHTML = `${button('expand', 'wave-square', '展开播放器')}<span></s
 document.body.append(dialog, dock);
 const audio = new Audio();
 audio.preload = 'auto';
+let blobURL;
+function releaseBlob() {
+  if (blobURL) URL.revokeObjectURL(blobURL);
+  blobURL = undefined;
+}
+function setAudio(id, index) {
+  if (!direct) {
+    audio.src = base + `jobs/${id}/audio/${index}`;
+    return true;
+  }
+  const blob = direct.audio(id, index);
+  if (!blob) {
+    notice('本页的音频缓存已失效，请重新生成');
+    return false;
+  }
+  releaseBlob();
+  blobURL = URL.createObjectURL(blob);
+  audio.src = blobURL;
+  return true;
+}
 let state,
   prefs,
   card,
@@ -165,16 +195,20 @@ function currentRevision() {
   return String(h >>> 0);
 }
 function resetPlayer() {
+  const old = job;
   epoch++;
   audio.pause();
   audio.removeAttribute('src');
   audio.load();
+  releaseBlob();
   audio.dataset.current = '';
   selected = -1;
   playing = false;
   busy = false;
   job = null;
   dock.hidden = true;
+  if (direct && old?.lines.some((l) => ['queued', 'running'].includes(l.status)))
+    void direct.api(`jobs/${old.id}/cancel`).catch(report);
 }
 function readLines() {
   lines = parse(source, prefs);
@@ -201,14 +235,15 @@ async function open(index = null, page = 'lines', show = true) {
     card = target;
   }
   if (changed || !job || job.revision !== currentRevision()) readLines();
-  tab = page;
+  tab = show && index === null && page === 'lines' && state.direct &&
+    !Object.values(state.profiles).some((p) => p.configured) ? 'providers' : page;
   render();
   if (job?.lines.some((l) => ['running', 'queued'].includes(l.status))) poll(epoch, job.id);
   return true;
 }
 open.turn = 0;
 function render() {
-  $('header small').textContent = state.mock ? '模拟 · 固定样音' : '云端';
+  $('header small').textContent = state.mock ? '模拟 · 固定样音' : state.direct ? '浏览器直连' : '云端';
   for (const el of dialog.querySelectorAll('nav button'))
     el.classList.toggle('active', el.dataset.act === `tab:${tab}`);
   const section = $('section');
@@ -266,9 +301,11 @@ function render() {
       <label>合成 URL<input id="vh-url" type="url" autocomplete="off" maxlength="800" placeholder="${p.protocol === 'openai' ? endpoints.index : endpoints[provider]}" value="${esc(p.url)}"></label></div>`
           : ''
       }
+      ${state.direct && provider === 'index' ? `<div id="vh-original-url" ${p.mode === 'original' ? '' : 'hidden'}><label>IndexTTS 合成 URL<input id="vh-index-url" type="url" autocomplete="off" maxlength="800" placeholder="https://tts.example.test/v1/audio/speech" value="${esc(p.mode === 'original' ? p.url : '')}"></label></div>` : ''}
       ${providerModelFields(p)}
-      <label>API Key<input type="password" autocomplete="new-password" id="vh-key" ${state.mock ? 'disabled' : ''} placeholder="${state.mock ? '模拟环境 · 无需密钥' : p.configured ? '已配置 · 留空不变' : '未配置'}"></label>
+      <label>${state.direct ? 'API Key（仅本页）' : 'API Key'}<input type="password" autocomplete="new-password" id="vh-key" ${state.mock ? 'disabled' : ''} placeholder="${state.mock ? '模拟环境 · 无需密钥' : (state.direct ? p.keyPresent : p.configured) ? '已配置 · 留空不变' : '未配置'}"></label>
       <div class="vh-row">${button('connect', 'floppy-disk', '保存连接', '保存连接')}${state.mock ? '' : button('clear-key', 'key', '清除密钥')}</div></fieldset>
+      ${state.direct && provider === 'breeze' && p.mode === 'cloud' ? '<p>官方接口目前不允许浏览器跨域请求。可选择支持 CORS 的第三方服务。</p>' : ''}
       <div class="vh-row">${button('list:' + provider, 'list', '获取音色', '获取音色')}<small>${voices[provider]?.length ?? 0} 个音色</small></div>
       ${p.migrationRequired ? '<p>旧接入方式已移除，请重新保存连接并绑定音色。</p>' : ''}
       ${(voices[provider] || []).map((v) => `<div class="vh-line"><div><b>${esc(v.name)}</b><p>${esc(v.id)}</p></div></div>`).join('')}`;
@@ -363,10 +400,14 @@ function tick() {
       .some((l) => ['running', 'queued'].includes(l.status))
   )
     return;
-  const url = base + `jobs/${job.id}/audio/${selected}`;
-  if (audio.dataset.current === url) return;
-  audio.dataset.current = url;
-  audio.src = url;
+  const key = `${job.id}/${selected}`;
+  if (audio.dataset.current === key) return;
+  if (!setAudio(job.id, selected)) {
+    playing = false;
+    sync();
+    return;
+  }
+  audio.dataset.current = key;
   audio.playbackRate = rate;
   dialog.querySelector('.current')?.scrollIntoView({ block: 'nearest' });
   playAudio();
@@ -449,6 +490,16 @@ async function submit(play, index = -1, force = false) {
     tab = 'roles';
     render();
     throw Error(`请先为「${missing.speaker}」绑定音色`);
+  }
+  if (state.direct) {
+    const disconnected = segments.find((v) => v && !state.profiles[v.provider].configured);
+    if (disconnected) {
+      provider = disconnected.provider;
+      tab = 'providers';
+      if (!dialog.open) dialog.showModal();
+      render();
+      throw Error(`请先配置 ${names[provider]} 连接`);
+    }
   }
   if (dirty) {
     busy = true;
@@ -539,10 +590,11 @@ async function action(code) {
     if (act === 'clear-key' && !confirm('清除当前供应商密钥？')) return;
     const p = state.profiles[provider],
       mode = $('#vh-mode').value;
-    const url = mode === 'third' ? $('#vh-url').value.trim() : undefined;
+    const url = mode === 'third' ? $('#vh-url').value.trim() :
+      state.direct && mode === 'original' ? $('#vh-index-url').value.trim() : undefined;
     const protocol = mode === 'third' ? $('#vh-protocol').value : undefined;
     if (
-      !state.mock &&
+      !state.mock && (!state.direct || p.keyPresent) &&
       (mode !== p.mode || url !== p.url || protocol !== p.protocol) &&
       !confirm('接入目标已变化，不会沿用原密钥。继续吗？')
     )
@@ -571,21 +623,38 @@ async function action(code) {
     return;
   }
   if (act === 'listen') {
+    if (busy) return;
     if (!state.mock && !confirm('试听会调用所选服务并可能计费，继续吗？')) return;
     const speaker = dialog.querySelectorAll('.vh-binding')[i].dataset.speaker;
     const seg = resolve({ speaker, text: '这是语音播放测试。', lang: 'ZH' });
     if (!seg.voice) throw Error('请填写音色 ID');
     resetPlayer();
     const turn = epoch;
-    let test = await api('jobs', { card, requestId: freshId(), revision: 'preview', segments: [seg] });
-    while (turn === epoch && ['queued', 'running'].includes(test.lines[0].status)) {
-      await new Promise((r) => setTimeout(r, 500));
-      test = await api('jobs/' + test.id);
+    busy = true;
+    try {
+      const result = await api('jobs', { card, requestId: freshId(), revision: 'preview', segments: [seg] });
+      if (turn !== epoch) {
+        if (direct) await api(`jobs/${result.id}/cancel`, {});
+        return;
+      }
+      job = result;
+      const testId = job.id;
+      while (turn === epoch && ['queued', 'running'].includes(job.lines[0].status)) {
+        await new Promise((r) => setTimeout(r, 500));
+        if (turn !== epoch) return;
+        const next = await api('jobs/' + testId);
+        if (turn !== epoch) return;
+        job = next;
+      }
+      if (epoch !== turn) return;
+      if (job.lines[0].status !== 'ready') throw Error(job.lines[0].error || '试听失败');
+      if (setAudio(job.id, 0)) playAudio();
+    } finally {
+      if (turn === epoch) {
+        busy = false;
+        job = null;
+      }
     }
-    if (epoch !== turn) return;
-    if (test.lines[0].status !== 'ready') throw Error(test.lines[0].error || '试听失败');
-    audio.src = base + `jobs/${test.id}/audio/0`;
-    playAudio();
     return;
   }
   const store = initCard();
@@ -666,6 +735,7 @@ dialog.onclose = () => {
 };
 dialog.oninput = (e) => {
   const el = e.target;
+  if ((el.id === 'vh-url' || el.id === 'vh-index-url') && state.direct) $('#vh-key').value = '';
   if (el.id === 'vh-time' && audio.duration) audio.currentTime = (audio.duration * el.value) / 100;
   if (el.id === 'vh-rate') {
     rate = +el.value;
@@ -706,6 +776,7 @@ dialog.onchange = async (e) => {
     if (el.id === 'vh-mode') {
       $('#vh-key').value = '';
       $('#vh-third').hidden = el.value !== 'third';
+      if ($('#vh-original-url')) $('#vh-original-url').hidden = el.value !== 'original';
       if (provider === 'minimax') {
         const third = el.value === 'third';
         $('#vh-official-model').hidden = third;
