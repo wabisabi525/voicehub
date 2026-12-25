@@ -1,4 +1,4 @@
-# VoiceHub 0.7.0
+# VoiceHub 0.7.1
 
 ## Git URL 安装
 
@@ -80,9 +80,9 @@ MiniMax [国内站](https://platform.minimax.cn/docs/api-reference/speech-t2a-ht
 
 ### 拉取第三方音色
 
-1. 在「服务商」选择第三方接入后，填供应商文档给出的「音色列表 URL」。它不是合成 URL，必须与合成 URL 同源（相同协议、主机和端口），且为 HTTPS，不含查询参数、凭据或占位符。浏览器直连时，列表接口也须允许酒馆的 CORS；使用酒馆服务端时，网页扩展和服务端插件都须为 0.7.0 或更新。
-2. 选「GET · JSON」或「POST · MiniMax 兼容」（发送 `{"voice_type":"all"}`）。列表沿用该连接的 API Key：Breeze 原生兼容用 `xi-api-key`，其他用 `Authorization: Bearer ...`。支持字符串或含 `id` / `voice_id` 的对象数组、`voices` / `data` / `data.voices` 数组，以及 MiniMax 的 `system_voice` / `voice_cloning` / `voice_generation` 分组；单次最多显示 500 个唯一 ID。
-3. 点「保存连接」再点「获取音色」，在「角色」中为选定的服务商挑选音色。只提供合成接口、不支持上述列表协议、或要求使用不同域名或鉴权的服务商，仍可手填音色 ID。
+1. 填好第三方合成 URL 和所需的 API Key 后点「保存连接」。VoiceHub 会按已选的合成协议和地址推断列表接口，并自动拉取。MiniMax 原生兼容识别 `/v1/t2a_v2`，Breeze 原生兼容识别 `/v1/text-to-speech/{voice_id}`，IndexTTS 原生兼容识别 `/v1/audio/speech`。OpenAI 兼容接口使用 `/v1/audio/speech` 时只尝试同前缀的 `GET /v1/voices`；这不是 OpenAI 兼容的必选接口。不会尝试其他域名或路径。使用酒馆服务端时，已有 0.7.0 服务端插件只需更新网页扩展，不必重装服务端。
+2. 识别不到、拉取失败或返回空列表时，「手动配置音色列表」会展开。填供应商文档给出的列表 URL，选「GET · JSON」或「POST · MiniMax 兼容」（发送 `{"voice_type":"all"}`）后再次保存。列表 URL 须与合成 URL 同源（相同协议、主机和端口），且为 HTTPS，不含查询参数、凭据或占位符。浏览器直连时列表接口也须允许酒馆的 CORS。
+3. 拉取成功后在「角色」中选择音色，也可以点「获取音色」重试或刷新。列表沿用该连接的 API Key：Breeze 原生兼容用 `xi-api-key`，其他用 `Authorization: Bearer ...`。支持字符串或含 `id` / `voice_id` 的对象数组、`voices` / `data` / `data.voices` 数组，以及 MiniMax 的 `system_voice` / `voice_cloning` / `voice_generation` 分组；单次最多显示 500 个唯一 ID。没有兼容列表接口时仍可手填音色 ID，连接保存不受影响。
 
 ## 测试
 

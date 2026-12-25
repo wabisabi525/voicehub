@@ -1,6 +1,7 @@
 import { demo, filters, parse, prompt, inlineMatches } from './parser.js';
 import { createDirect } from './direct.js';
 import { miniMaxModels } from './direct-providers.js';
+import { discoverVoiceList } from './voice-list-discovery.js';
 const context = () => window.SillyTavern.getContext();
 const names = { minimax: 'MiniMax', breeze: 'Breeze', index: 'IndexTTS', cosyvoice: 'CosyVoice' };
 const models = {
@@ -47,6 +48,7 @@ const providerAvailable = (id) => Object.hasOwn(state.profiles, id) &&
   (id !== 'cosyvoice' || state.direct || Array.isArray(state.profiles[id].modelOptions));
 const providerNames = () => Object.fromEntries(Object.entries(names).filter(([id]) => providerAvailable(id)));
 const useModelSelect = (id) => id === 'minimax' || id === 'cosyvoice';
+const supportsVoiceList = () => state.direct || state.thirdPartyVoiceList;
 const defaultModel = (id) => id === 'minimax' ? 'speech-2.8-turbo' : models[id][0];
 const icon = (key) => `<i class="fa-solid fa-${key}" aria-hidden="true"></i>`;
 const button = (act, key, label, text = '') =>
@@ -120,6 +122,8 @@ let state,
   voices = {},
   busy = false,
   dirty = false;
+const voiceListFallback = new Set();
+const pendingVoiceLists = new Map();
 const getCard = () => {
   const c = context();
   return c.groupId ? `group_${c.groupId}` : c.characters?.[c.characterId]?.avatar || 'default';
@@ -310,8 +314,7 @@ function render() {
           ? `<div id="vh-third" ${p.mode === 'third' ? '' : 'hidden'}>
       <label>API 协议<select id="vh-protocol">${options(provider === 'cosyvoice' ? { openai: 'OpenAI 兼容' } : { native: names[provider] + ' 兼容', openai: 'OpenAI 兼容' }, p.protocol || 'native')}</select></label>
       <label>合成 URL<input id="vh-url" type="url" autocomplete="off" maxlength="800" placeholder="${p.protocol === 'openai' ? endpoints.index : endpoints[provider]}" value="${esc(p.url)}"></label>
-      ${state.direct || state.thirdPartyVoiceList ? `<label>音色列表 URL（可选）<input id="vh-voice-list-url" type="url" autocomplete="off" maxlength="800" placeholder="https://tts.example.test/v1/voices" value="${esc(p.voiceListURL)}"></label>
-      <label>音色列表协议<select id="vh-voice-list-format">${options({ get: 'GET · JSON', minimax: 'POST · MiniMax 兼容' }, p.voiceListFormat || 'get')}</select></label>` :
+      ${supportsVoiceList() ? manualVoiceListFields(provider, p) :
       '<p>更新 VoiceHub 酒馆服务端插件后可配置第三方音色列表。</p>'}</div>`
           : ''
       }
@@ -323,9 +326,9 @@ function render() {
       <div class="vh-row">${button('connect', 'floppy-disk', '保存连接', '保存连接')}${state.mock ? '' : button('clear-key', 'key', '清除密钥')}</div></fieldset>
       ${state.direct && provider === 'breeze' && p.mode === 'cloud' ? '<p>Breeze 官方接口需要 VoiceHub 酒馆服务端插件，或改用支持 CORS 的第三方接口。</p>' : ''}
       ${state.embedded && provider === 'index' && p.mode === 'original' && !p.configured ? '<p>未配置原版 IndexTTS 合成 URL。</p>' : ''}
-      <div class="vh-row">${button('list:' + provider, 'list', '获取音色', '获取音色')}<small>${voices[provider]?.length ?? 0} 个音色</small></div>
+      <div class="vh-row">${button('list:' + provider, 'list', '获取音色', '获取音色')}<small id="vh-voice-count">${voices[provider]?.length ?? 0} 个音色</small></div>
       ${p.migrationRequired ? '<p>旧接入方式已移除，请重新保存连接并绑定音色。</p>' : ''}
-      ${(voices[provider] || []).map((v) => `<div class="vh-line"><div><b>${esc(v.name)}</b><p>${esc(v.id)}</p></div></div>`).join('')}`;
+      <div id="vh-voice-rows">${voiceRows(provider)}</div>`;
   } else {
     const checks = { inline: '聊天正文逐句播放按钮', inject: '注入角色与情绪提示词', auto: '自动预生成', progressive: '边生成边播放' };
     section.innerHTML = `<label>解析模式<select data-pref="mode">${options({ gal: 'GAL 对话', book: '听书' }, prefs.mode)}</select></label>
@@ -356,6 +359,62 @@ function render() {
         ? ''
         : `<div class="vh-row">${button('save', 'floppy-disk', '保存设置', '保存设置')}</div>`;
   sync();
+}
+function manualVoiceListFields(id, p) {
+  const auto = discoverVoiceList(id, p.protocol, p.url);
+  const manual = p.voiceListURL &&
+    (p.voiceListURL !== auto?.voiceListURL || p.voiceListFormat !== auto?.voiceListFormat);
+  return `<details id="vh-voice-list-manual" ${manual || voiceListFallback.has(id) ? 'open' : ''}>
+      <summary>手动配置音色列表</summary>
+      <label>音色列表 URL<input id="vh-voice-list-url" type="url" autocomplete="off" maxlength="800" placeholder="https://tts.example.test/v1/voices" value="${esc(manual ? p.voiceListURL : '')}"></label>
+      <label>音色列表协议<select id="vh-voice-list-format">${options({ get: 'GET · JSON', minimax: 'POST · MiniMax 兼容' }, manual ? p.voiceListFormat : 'get')}</select></label>
+      </details>`;
+}
+const voiceRows = (id) => (voices[id] || []).map((v) =>
+  `<div class="vh-line"><div><b>${esc(v.name)}</b><p>${esc(v.id)}</p></div></div>`).join('');
+
+function revealVoiceListFallback(id) {
+  voiceListFallback.add(id);
+  const manual = $('#vh-voice-list-manual');
+  if (tab === 'providers' && provider === id && manual) manual.open = true;
+}
+
+async function loadVoices(id, afterSave = false) {
+  const profile = state.profiles[id];
+  const third = profile.mode === 'third' && !state.mock && supportsVoiceList();
+  const showStatus = () => dialog.open && (tab === 'roles' || (tab === 'providers' && provider === id));
+  const saved = afterSave ? '已保存连接。' : '';
+  if (third && state.admin && !profile.voiceListURL) {
+    revealVoiceListFallback(id);
+    if (showStatus()) notice(`${saved}未识别音色列表接口，请手填列表 URL 或音色 ID。`);
+    return;
+  }
+  if (pendingVoiceLists.get(id) === profile) return;
+  pendingVoiceLists.set(id, profile);
+  if (showStatus()) notice(`${saved}正在拉取音色…`);
+  try {
+    const rows = await api('voices/' + id);
+    if (state.profiles[id] !== profile) return;
+    voices[id] = rows;
+    if (!rows.length && third) revealVoiceListFallback(id);
+    if (showStatus()) {
+      if (tab === 'roles') render();
+      else {
+        $('#vh-voice-count').textContent = `${rows.length} 个音色`;
+        $('#vh-voice-rows').innerHTML = voiceRows(id);
+      }
+      notice(third && !rows.length ? `${saved}未获取到音色，请检查列表 URL 或手填音色 ID。` :
+        id === 'cosyvoice' && !rows.length ? '当前模型无预置示例，请填入该模型对应的音色 ID' :
+          `${saved}${names[id]} · ${rows.length} 个音色`);
+    }
+  } catch (error) {
+    if (state.profiles[id] !== profile) return;
+    if (!third) throw error;
+    revealVoiceListFallback(id);
+    if (showStatus()) notice(`${saved}拉取音色失败：${error.message}。请检查列表 URL 或手填音色 ID。`);
+  } finally {
+    if (pendingVoiceLists.get(id) === profile) pendingVoiceLists.delete(id);
+  }
 }
 function providerModelFields(p) {
   if (!useModelSelect(provider)) {
@@ -598,19 +657,13 @@ async function action(code) {
     return;
   }
   if (act === 'list') {
-    const profile = state.profiles[arg];
-    const rows = await api('voices/' + arg);
-    if (state.profiles[arg] !== profile) return;
-    voices[arg] = rows;
-    render();
-    notice(arg === 'cosyvoice' && profile.mode !== 'third' && !rows.length
-      ? '当前模型无预置示例，请填入该模型对应的音色 ID'
-      : `${names[arg]} · ${rows.length} 个音色`);
+    await loadVoices(arg);
     return;
   }
   if (act === 'connect' || act === 'clear-key') {
     if (act === 'clear-key' && !confirm('清除当前供应商密钥？')) return;
-    const p = state.profiles[provider],
+    const id = provider;
+    const p = state.profiles[id],
       mode = $('#vh-mode').value;
     const key = $('#vh-key').value;
     const url = mode === 'third' ? $('#vh-url').value.trim() :
@@ -623,24 +676,29 @@ async function action(code) {
       !confirm('接入目标已变化，不会沿用原密钥。继续吗？')
     )
       return;
+    const manualURL = mode === 'third' && supportsVoiceList() ? $('#vh-voice-list-url').value.trim() : '';
+    const voiceList = mode === 'third' && supportsVoiceList()
+      ? manualURL ? { voiceListURL: manualURL, voiceListFormat: $('#vh-voice-list-format').value }
+        : discoverVoiceList(id, protocol, url) ?? { voiceListURL: '' }
+      : {};
     state.profiles = await api('providers', {
-      id: provider,
+      id,
       mode,
       url,
       protocol,
-      ...(mode === 'third' && $('#vh-voice-list-url') ? {
-        voiceListURL: $('#vh-voice-list-url').value.trim(),
-        voiceListFormat: $('#vh-voice-list-format').value,
-      } : {}),
+      ...voiceList,
       workspace,
       key,
       model: useModelSelect(provider) && mode === 'third' ? $('#vh-custom-model').value : $('#vh-model').value,
       clear: act === 'clear-key',
     });
-    delete voices[provider];
+    delete voices[id];
+    voiceListFallback.delete(id);
     resetPlayer();
     render();
-    notice(state.mock ? '模拟配置已保存' : '已保存连接，尚未试听');
+    if (act === 'connect' && mode === 'third' && supportsVoiceList() && !state.mock)
+      await loadVoices(id, true);
+    else notice(state.mock ? '模拟配置已保存' : '已保存连接，尚未试听');
     return;
   }
   if (act === 'clear') {
