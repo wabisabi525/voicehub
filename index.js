@@ -217,15 +217,12 @@ function resolve(line, scoped = false) {
     }),
   };
 }
-function selectProvider(id) {
-  provider = providerAvailable(id) ? id : Object.keys(names).find(providerAvailable) || 'minimax';
-  context().accountStorage.setItem(providerPreferenceKey, provider);
-}
 async function refresh() {
   const next = await api('state');
   if (state?.profiles.cosyvoice?.version !== next.profiles.cosyvoice?.version) delete voices.cosyvoice;
   state = next;
-  if (!providerAvailable(provider)) selectProvider(provider);
+  const preferred = context().accountStorage.getItem(providerPreferenceKey) || 'minimax';
+  provider = providerAvailable(preferred) ? preferred : Object.keys(names).find(providerAvailable) || 'minimax';
   if (!dirty) {
     prefs = { ...defaults(), ...state.settings };
     audio.volume = Math.max(0, Math.min(1, Number(prefs.volume) || 0));
@@ -335,7 +332,7 @@ function render() {
       <label>语速 <input data-field="speed" type="range" min=".7" max="1.2" step=".05" value="${esc(binding.speed)}"></label></div>`;
         })
         .join('') +
-      `<div class="vh-row">${button('role', 'user-plus', '添加角色', '添加角色')}${button('import', 'file-import', '预览原版映射', '导入原版')}</div>`;
+      `<div class="vh-row">${button('role', 'user-plus', '添加角色', '添加角色')}${id === 'index' ? button('import', 'file-import', '预览原版映射', '导入原版') : ''}</div>`;
   } else if (tab === 'providers') {
     const p = state.profiles[provider];
     section.innerHTML = `<div class="vh-row">${Object.keys(names)
@@ -695,11 +692,10 @@ async function submit(play, index = -1, force = false) {
   if (state.direct) {
     const disconnected = segments.find((v) => v && !state.profiles[v.provider]?.configured);
     if (disconnected) {
-      selectProvider(disconnected.provider);
       tab = 'providers';
       if (!dialog.open) dialog.showModal();
       render();
-      throw Error(`请先配置 ${names[provider]} 连接`);
+      throw Error(`请在服务商页选择并配置 ${names[disconnected.provider]}`);
     }
   }
   if (dirty) {
@@ -778,7 +774,9 @@ async function action(code) {
     return;
   }
   if (act === 'provider') {
-    selectProvider(arg);
+    if (tab !== 'providers' || !Object.hasOwn(names, arg) || !providerAvailable(arg)) return;
+    provider = arg;
+    context().accountStorage.setItem(providerPreferenceKey, provider);
     render();
     return;
   }
@@ -909,6 +907,7 @@ async function action(code) {
     if (!n || n in map()) return;
     map()[n] = { provider, voice: '' };
   } else if (act === 'import') {
+    if (tab !== 'roles' || provider !== 'index') return;
     const c = context(),
       key = c.groupId ? `group_${c.groupId}` : c.characterId != null ? `char_${c.characterId}` : 'default';
     const old = c.extensionSettings['st-indextts2']?.voiceProfiles?.[key];
